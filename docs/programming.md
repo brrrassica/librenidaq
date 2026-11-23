@@ -22,6 +22,40 @@ device connects, so the firmware image and download path are observable over USB
 So: find the J-Link and try it, but do not depend on it. The ST-Link is effectively a dead end
 for this chip.
 
+## RP2040 Pico wiring
+
+An unsoldered Raspberry Pi Pico is enough — solder a header, or use pogo pins on the castellated
+edges. `pico-c2-debugger` uses:
+
+| Pico | Signal | USB-6009 / C8051F32x debug header |
+|---|---|---|
+| GPIO 4 (physical pin 6) | C2CK | pin 7 |
+| GPIO 5 (physical pin 7) | C2D | pin 4 |
+| Any GND (pin 3/8/13/...) | GND | pin 2/3/9 |
+
+Optional: a 47–100 pF capacitor from C2D to GND near the target improves stability with long
+wires. Keep the target at 3.3 V; never drive C2 with 5 V logic.
+
+Install MicroPython on the Pico, then:
+
+```sh
+mpremote cp c2_interface.py :
+mpremote
+```
+
+```python
+from c2_interface import init_debugger
+
+prog, dbg = init_debugger()
+print(prog.get_device_info())
+data = prog.read_flash(0x0000, 0x4000)   # dump first, do not erase
+```
+
+The repo targets the C8051F340, whose Device ID is `0x0F`. The C8051F320/1 reports Device ID
+**`0x09`**, so `quick_test()` and F340-specific SFR maps will need a small port. The low-level
+C2/flash functions from AN127 should work unchanged; start with `get_device_info()`, then
+read-only flash dump, before touching erase/program helpers.
+
 ## C2 protocol documentation
 
 C2 is proprietary, but well enough documented to implement:
