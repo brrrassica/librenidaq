@@ -1,0 +1,6 @@
+build/
+artifacts/*.log
+artifacts/*.pcap
+artifacts/*.pcapng
+__pycache__/
+*.pyc
