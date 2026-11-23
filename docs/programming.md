@@ -51,10 +51,45 @@ print(prog.get_device_info())
 data = prog.read_flash(0x0000, 0x4000)   # dump first, do not erase
 ```
 
-The repo targets the C8051F340, whose Device ID is `0x0F`. The C8051F320/1 reports Device ID
-**`0x09`**, so `quick_test()` and F340-specific SFR maps will need a small port. The low-level
-C2/flash functions from AN127 should work unchanged; start with `get_device_info()`, then
-read-only flash dump, before touching erase/program helpers.
+The repo targets the C8051F340. The C8051F320/1 differs in several constants:
+
+| Item | C8051F340 (repo) | C8051F320/1 (target) |
+|---|---|---|
+| Device ID | `0x0F` | `0x09` |
+| Revision ID | `0x02` | `0x01` (Rev B) |
+| FPDAT address | `0xAD` | `0xB4` |
+| Flash size | 64 KB | 16 KB |
+| FPCTL unlock key | `02 04 01` | `02 01` |
+
+So `quick_test()`, `init_debugger()`, the FPDAT address, flash bounds, FPCTL sequence, and the
+F340 SFR name map all need patching. The C2 frame primitives themselves are reusable; the
+RP2040-specific pin and clock layer is not.
+
+## Portability to ESP32
+
+`pico-c2-debugger` is **not** plain portable MicroPython. It imports `rp2`, defines an
+`@rp2.asm_pio()` strobe program, runs a `rp2.StateMachine` at 16 MHz, and pokes RP2040
+`GPIO_OUT_SET` / `PADS_BANK0` registers directly. All of that is RP2040-only.
+
+What is portable is the layer above it:
+
+- `C2Programmer` — C2 instructions, PI commands, flash read/write/erase.
+- The Intel HEX parser and verification logic.
+- The protocol logic from AN127.
+
+To move to an ESP32, replace only the low-level `C2Interface` methods:
+
+- `_strobe()` — generate a ~2 µs C2CK low pulse, ~1 µs high, then sample C2D.
+- `_d_out()` / `_d_in()` — switch C2D between push-pull output and high-Z input.
+- `reset()` — hold C2CK low for >20 µs.
+- Remove RP2040 pad drive/slew tweaks; set ESP32 drive strength low if configurable.
+
+Timing is the concern. MicroPython `time.sleep_us()` on ESP32 has interpreter and GC jitter,
+which can desync the C2 framing. A native ESP-IDF/Arduino C driver using `ets_delay_us()` or
+the RMT peripheral would be safer. Electrically the ESP32 is fine: it is 3.3 V logic.
+
+For now the Pico is the ready-made path; the ESP32 port is a reasonable follow-up if you want a
+single dedicated C2 programmer in the lab.
 
 ## C2 protocol documentation
 
