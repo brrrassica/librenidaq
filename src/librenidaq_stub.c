@@ -61,6 +61,23 @@ static int32_t write_string_attribute(char *buffer, int buffer_size, const char 
     return 0;
 }
 
+/* NI-DAQmx error-string convention: a NULL buffer or size 0 queries the
+ * required size (returned positively); a too-small buffer still receives a
+ * truncated string but the call returns the required size. */
+static int32_t write_error_string(char *buffer, uint32_t buffer_size,
+                                  const char *value)
+{
+    uint32_t needed = (uint32_t)strlen(value) + 1;
+    if (buffer == NULL || buffer_size == 0) {
+        return (int32_t)needed;
+    }
+    snprintf(buffer, buffer_size, "%s", value);
+    if (buffer_size < needed) {
+        return (int32_t)needed;
+    }
+    return 0;
+}
+
 EXPORT int32_t DAQmxAddCDAQSyncConnection(void)
 {
     log_call("DAQmxAddCDAQSyncConnection");
@@ -756,7 +773,7 @@ EXPORT int32_t DAQmxGetChanAttribute(
         *(int32_t *)value = last_created_chan_type;
         return 0;
     }
-    if (attribute == 0x695) {  /* AI measurement type */
+    if (attribute == 0x695 && last_created_chan_type == 10100) {  /* AI measurement type */
         *(int32_t *)value = 10322;  /* UsageTypeAI.VOLTAGE */
         return 0;
     }
@@ -792,10 +809,7 @@ EXPORT int32_t DAQmxGetErrorString(
 {
     (void)error_code;
     log_call("DAQmxGetErrorString");
-    if (buffer != NULL && buffer_size > 0) {
-        snprintf(buffer, buffer_size, "librenidaq stub error");
-    }
-    return 0;
+    return write_error_string(buffer, buffer_size, "librenidaq stub error");
 }
 EXPORT int32_t DAQmxGetExportedSignalAttribute(void)
 {
@@ -810,12 +824,10 @@ EXPORT int32_t DAQmxGetExtCalLastDateAndTime(void)
 EXPORT int32_t DAQmxGetExtendedErrorInfo(
     char *buffer, uint32_t buffer_size)
 {
+    char msg[512];
     log_call("DAQmxGetExtendedErrorInfo");
-    if (buffer != NULL && buffer_size > 0) {
-        snprintf(buffer, buffer_size,
-                 "librenidaq stub: calls logged to %s", log_path());
-    }
-    return 0;
+    snprintf(msg, sizeof(msg), "librenidaq stub: calls logged to %s", log_path());
+    return write_error_string(buffer, buffer_size, msg);
 }
 EXPORT int32_t DAQmxGetPersistedChanAttribute(void)
 {
@@ -908,7 +920,7 @@ EXPORT int32_t DAQmxGetTaskAttribute(
     case 0x230E: {  /* device names */
         int buffer_size;
         va_list args;
-        const char *text = attribute == 0x1276 ? "librenidaq-task" : "Dev1/ao0";
+        const char *text = attribute == 0x1276 ? "librenidaq-task" : attribute == 0x230E ? "Dev1" : "Dev1/ao0";
         va_start(args, value);
         buffer_size = va_arg(args, int);
         va_end(args);
