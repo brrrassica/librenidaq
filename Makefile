@@ -6,7 +6,7 @@ BUILD := build
 STUB_SRC := src/librenidaq_stub.c
 STUB_SO := $(BUILD)/libnidaqmx.so
 VENV ?= /tmp/opencode/qamviz-venv
-PYTHON := $(VENV)/bin/python
+PYTHON := $(shell command -v $(VENV)/bin/python 2>/dev/null || command -v python3)
 
 .PHONY: all stub build test clean refresh-symbols
 
@@ -18,6 +18,7 @@ stub:
 build: stub $(STUB_SO)
 
 $(STUB_SO): $(STUB_SRC)
+	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
 test: build
