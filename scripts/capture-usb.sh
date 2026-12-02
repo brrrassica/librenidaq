@@ -16,8 +16,9 @@ fi
 modprobe usbmon
 
 mkdir -p "$(dirname "$out")"
-echo "capturing usbmon${bus}, device address ${dev} -> ${out}"
+echo "capturing all traffic on usbmon${bus} (device address ${dev}) -> ${out}"
+echo "note: capture is unfiltered; narrow to usb.bus_id == ${bus} &&"
+echo "      usb.device_address == ${dev} in Wireshark afterwards"
 echo "exercise the device with nidaqmx-python, then press Ctrl-C"
 
-exec tcpdump -i "usbmon${bus}" -s 0 -w "$out" \
-    "usb.bus_id == ${bus} && usb.device_address == ${dev}"
+exec tcpdump -i "usbmon${bus}" -s 0 -w "$out"
