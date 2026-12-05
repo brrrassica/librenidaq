@@ -1,0 +1,240 @@
+
+===== tooling =====
+lsusb        /usr/bin/lsusb
+usbmon       MISSING
+tcpdump      MISSING
+tshark       /usr/bin/tshark
+modprobe     /usr/bin/modprobe
+usbreset     /usr/bin/usbreset
+python3      /home/sam/.local/share/mise/shims/python3
+
+===== existing repo capture script =====
+#!/usr/bin/env bash
+# Capture USB traffic between the host and the NI USB-6009.
+# Usage: sudo scripts/capture-usb.sh BUS DEV [OUTPUT]
+#   BUS/DEV can be read from `lsusb` or `riglol usb list --json`.
+set -euo pipefail
+
+bus=${1:?usage: capture-usb.sh BUS DEV [OUTPUT]}
+dev=${2:?usage: capture-usb.sh BUS DEV [OUTPUT]}
+out=${3:-artifacts/usb-6009.pcapng}
+
+# Accept either capture backend; tcpdump may not be installed (dumpcap often is).
+if command -v tcpdump >/dev/null 2>&1; then
+    capture=(tcpdump -i "usbmon${bus}" -s 0 -w "$out")
+elif command -v dumpcap >/dev/null 2>&1; then
+    capture=(dumpcap -i "usbmon${bus}" -w "$out")
+else
+    echo "tcpdump or dumpcap is required" >&2
+    exit 1
+fi
+
+# Best-effort: usbmon may already be loaded, and loading it needs root.
+modprobe usbmon 2>/dev/null || echo "warning: could not modprobe usbmon (need root / already loaded?)" >&2
+if [ ! -d /sys/kernel/debug/usb/usbmon ]; then
+    echo "warning: /sys/kernel/debug/usb/usbmon not present; is debugfs mounted?" >&2
+fi
+
+mkdir -p "$(dirname "$out")"
+echo "capturing all traffic on usbmon${bus} (device address ${dev}) -> ${out}"
+echo "note: capture is unfiltered; narrow to usb.bus_id == ${bus} &&"
+echo "      usb.device_address == ${dev} in Wireshark afterwards"
+echo "exercise the device with nidaqmx-python, then press Ctrl-C"
+
+exec "${capture[@]}"
+
+===== USB tree =====
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 002: ID 174f:2459 Syntek Integrated Camera
+Bus 001 Device 041: ID 0424:2734 Microchip Technology, Inc. (formerly SMSC) USB2734
+Bus 001 Device 042: ID 0424:274c Microchip Technology, Inc. (formerly SMSC) Hub Controller
+Bus 001 Device 043: ID 3923:717b National Instruments Corp. USB-6009
+Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+Bus 002 Device 067: ID 0424:5734 Microchip Technology, Inc. (formerly SMSC) USB5734
+Bus 003 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 003 Device 002: ID 27c6:550a Shenzhen Goodix Technology Co.,Ltd. FingerPrint
+Bus 003 Device 003: ID 0489:e0d8 Foxconn / Hon Hai Bluetooth 5.2 Adapter [MediaTek MT7922]
+Bus 004 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+/:  Bus 001.Port 001: Dev 001, Class=root_hub, Driver=xhci_hcd/4p, 480M
+    |__ Port 002: Dev 041, If 0, Class=Hub, Driver=hub/5p, 480M
+        |__ Port 004: Dev 043, If 0, Class=[unknown], Driver=[none], 12M
+        |__ Port 005: Dev 042, If 0, Class=Human Interface Device, Driver=usbhid, 480M
+    |__ Port 003: Dev 002, If 0, Class=Video, Driver=uvcvideo, 480M
+    |__ Port 003: Dev 002, If 1, Class=Video, Driver=uvcvideo, 480M
+    |__ Port 003: Dev 002, If 2, Class=Application Specific Interface, Driver=[none], 480M
+/:  Bus 002.Port 001: Dev 001, Class=root_hub, Driver=xhci_hcd/2p, 10000M
+    |__ Port 002: Dev 067, If 0, Class=Hub, Driver=hub/5p, 5000M
+/:  Bus 003.Port 001: Dev 001, Class=root_hub, Driver=xhci_hcd/4p, 480M
+    |__ Port 003: Dev 002, If 0, Class=Vendor Specific Class, Driver=[none], 12M
+    |__ Port 004: Dev 003, If 0, Class=Wireless, Driver=btusb, 480M
+    |__ Port 004: Dev 003, If 1, Class=Wireless, Driver=btusb, 480M
+    |__ Port 004: Dev 003, If 2, Class=Wireless, Driver=btusb, 480M
+/:  Bus 004.Port 001: Dev 001, Class=root_hub, Driver=xhci_hcd/2p, 10000M
+
+===== dmesg (usb tail) =====
+[185784.151737] usb 1-2.4: new full-speed USB device number 43 using xhci_hcd
+[185784.244022] usb 1-2.4: New USB device found, idVendor=3923, idProduct=717b, bcdDevice= 1.04
+[185784.260933] usb 1-2.4: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[185784.260939] usb 1-2.4: Product: NI USB-6009
+[185784.260943] usb 1-2.4: Manufacturer: National Instruments
+[185784.260946] usb 1-2.4: SerialNumber: 0302BEF2
+
+===== loaded USB/NI modules =====
+btusb                  86016  0
+btmtk                  40960  1 btusb
+btrtl                  36864  1 btusb
+btbcm                  24576  1 btusb
+btintel                77824  1 btusb
+bluetooth            1302528  36 btrtl,btmtk,btintel,btbcm,bnep,btusb,rfcomm
+aesni_intel           106496  6
+gf128mul               20480  1 aesni_intel
+aead                   16384  6 dm_crypt,cifs,ccm,xfrm_algo,mac80211,aesni_intel
+
+===== find NI vendor 3923 device in sysfs =====
+found: /sys/bus/usb/devices/1-2.4
+  idVendor  = 3923
+  idProduct = 717b
+  bcdUSB    =  2.00
+  busnum    = 1   devnum = 43
+  manufacturer = National Instruments
+  product      = NI USB-6009
+  serial       = 0302BEF2
+  speed        = 12 Mbps
+
+===== full descriptors (lsusb -v) =====
+
+Bus 001 Device 043: ID 3923:717b National Instruments Corp. USB-6009
+Negotiated speed: Full Speed (12Mbps)
+Device Descriptor:
+  bLength                18
+  bDescriptorType         1
+  bcdUSB               2.00
+  bDeviceClass            0 [unknown]
+  bDeviceSubClass         0 [unknown]
+  bDeviceProtocol         0 
+  bMaxPacketSize0        64
+  idVendor           0x3923 National Instruments Corp.
+  idProduct          0x717b USB-6009
+  bcdDevice            1.04
+  iManufacturer           1 National Instruments
+  iProduct                2 NI USB-6009
+  iSerial                 3 0302BEF2
+  bNumConfigurations      1
+  Configuration Descriptor:
+    bLength                 9
+    bDescriptorType         2
+    wTotalLength       0x002e
+    bNumInterfaces          1
+    bConfigurationValue     1
+    iConfiguration          0 
+    bmAttributes         0x80
+      (Bus Powered)
+    MaxPower              500mA
+    Interface Descriptor:
+      bLength                 9
+      bDescriptorType         4
+      bInterfaceNumber        0
+      bAlternateSetting       0
+      bNumEndpoints           4
+      bInterfaceClass         0 [unknown]
+      bInterfaceSubClass      0 [unknown]
+      bInterfaceProtocol      0 
+      iInterface              0 
+      Endpoint Descriptor:
+        bLength                 7
+        bDescriptorType         5
+        bEndpointAddress     0x81  EP 1 IN
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               5
+      Endpoint Descriptor:
+        bLength                 7
+        bDescriptorType         5
+        bEndpointAddress     0x01  EP 1 OUT
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               5
+      Endpoint Descriptor:
+        bLength                 7
+        bDescriptorType         5
+        bEndpointAddress     0x82  EP 2 IN
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               5
+      Endpoint Descriptor:
+        bLength                 7
+        bDescriptorType         5
+        bEndpointAddress     0x02  EP 2 OUT
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               5
+Device Status:     0x0000
+  (Bus Powered)
+--- key descriptor lines ---
+  bcdUSB               2.00
+  idVendor           0x3923 National Instruments Corp.
+  idProduct          0x717b USB-6009
+  iManufacturer           1 National Instruments
+  iProduct                2 NI USB-6009
+  iSerial                 3 0302BEF2
+  bNumConfigurations      1
+    bmAttributes         0x80
+    MaxPower              500mA
+      bInterfaceClass         0 [unknown]
+        bEndpointAddress     0x81  EP 1 IN
+        bmAttributes            2
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bEndpointAddress     0x01  EP 1 OUT
+        bmAttributes            2
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bEndpointAddress     0x82  EP 2 IN
+        bmAttributes            2
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bEndpointAddress     0x02  EP 2 OUT
+        bmAttributes            2
+        wMaxPacketSize     0x0040  1x 64 bytes
+
+===== NI-DAQmx runtime detection =====
+ldconfig: no libnidaqmx
+no /usr/local/natinst or /opt/natinst
+no real NI-DAQmx library on system
+nidaqmx-python importable (wrapper only; needs NI driver for hardware)
+
+===== enable usbmon =====
+no /sys/kernel/debug/usb/usbmon
+/dev/usbmon0
+/dev/usbmon1
+/dev/usbmon2
+/dev/usbmon3
+/dev/usbmon4
+
+===== capture: re-enumeration traffic =====
+falling back to binary node /dev/usbmon1
+binary capture bytes: 288
+
+===== capture: DAQmx-driven traffic (if real NI-DAQmx present) =====
+real NI-DAQmx runtime not present -> cannot observe DAQmx-triggered traffic;
+enumeration + descriptors above are still real captured wire data.
+
+===== artifacts =====
+/home/sam/projects/librenidaq/artifacts/usb6009-20261205-231110/descriptors.txt (2781 bytes)
+/home/sam/projects/librenidaq/artifacts/usb6009-20261205-231110/summary.txt (9147 bytes)
+/home/sam/projects/librenidaq/artifacts/usb6009-20261205-231110/usbmon-enumeration.bin (288 bytes)
+capture dir: /home/sam/projects/librenidaq/artifacts/usb6009-20261205-231110
+
+===== staged commits =====
+[master b808352] Add Phase-1 USB-6009 probe helper (scripts/phase1-probe.sh)
+ 1 file changed, 187 insertions(+)
+ create mode 100755 scripts/phase1-probe.sh
