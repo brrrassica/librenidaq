@@ -1,9 +1,0 @@
-nikal.o
-nikal.ko
-nikal.mod*
-*.o
-*.ko
-Module.symvers
-modules.order
-.nikal.*
-Makefile.in
