@@ -58,6 +58,13 @@ Useful IDs discovered from the Python source:
 
 Requires a machine or VM with the real NI-DAQmx runtime installed and the USB-6009 attached.
 
+**Status: partially verified, then blocked on this host.** Real USB-6009 enumeration and an
+`usbmon` pcapng capture were produced (`artifacts/usb6009-*/usb-6009.pcapng`, 62 packets, 0
+dropped). NI-DAQmx Base 15.0.0 was installed, but it cannot load its `nipalk`/`nikal` kernel
+driver on Omarchy kernel `7.2.15-4-omarchy`, so no NI-DAQmx-driven traffic (AO bulk-OUT, AI
+bulk-IN, firmware download) or calibration extraction could be captured. See
+[phase1-usb6009.md](phase1-usb6009.md).
+
 ```sh
 sudo scripts/capture-usb.sh BUS DEV
 ```
@@ -74,6 +81,16 @@ with USB transfers by timestamp. The goal is to learn:
 ## Phase 2: implement the transport
 
 Implement the observed transfers with `libusb` behind the exported C symbols. Start with:
+
+**Status: transport scaffold verified on hardware; NI wire protocol not yet implemented.**
+`src/usb6009.c` provides real libusb transport (open/claim/descriptors/control/bulk/close) for
+the USB-6009; `make usb-probe` builds `build/usb6009_probe`, which verifies enumeration, a
+standard control transfer, and bulk-timeout behavior on the real device (run with `sudo`).
+The Phase-0 logging shim is untouched. No NI wire opcodes are fabricated; wiring the 268
+exported symbols to real transfers is gated on Phase-1 captures.
+
+Building as `libnidaqmx_oss.so` first (then deciding on impersonating the exact SONAME) remains
+the plan. The remaining exported-symbol goals are:
 
 - `DAQmxGetSystemInfoAttribute` / device enumeration;
 - task create/clear;
