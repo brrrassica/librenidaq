@@ -1,0 +1,79 @@
+# NI-DAQmx Linux vs USB-6009 diagnostic - 2026-12-05T21:06:03Z
+# host: renidaq-usb6009 kernel: 6.8.0-155-generic
+
+## lsni -e daqmx -v -u -a
+Scanning localhost/daqmx for devices...
+
+System Configuration API Experts found:
+NI-DAQmx 26.8 (daqmx)
+
+No resources found
+
+## lsni -e nisyscfg -v -u -a
+Scanning localhost/nisyscfg for devices...
+
+System Configuration API Experts found:
+NI System Configuration 26.8 (nisyscfg)
+
+System Configuration API resources found:
+
+## /tmp/daqprobe (DAQmxGetSysDevNames / CreateTask)
+GetSysDevNames rc=0 err=130934868428416 names=[]
+CreateTask null rc=-200604
+errstring: NULL pointer was passed for a required parameter.
+
+## lsusb -d 3923:717b (endpoints)
+  idProduct          0x717b USB-6009
+  bcdDevice            1.04
+      bNumEndpoints           4
+        bEndpointAddress     0x81  EP 1 IN
+        bEndpointAddress     0x01  EP 1 OUT
+        bEndpointAddress     0x82  EP 2 IN
+        bEndpointAddress     0x02  EP 2 OUT
+
+## modinfo niusb6009
+modinfo: ERROR: Module niusb6009 not found.
+
+## find /lib/modules -iname *niusb* -o -iname *usb6009*
+(empty = none)
+
+## apt-cache search ni-daqmx | grep -i usb
+(empty = no USB DAQmx package exists in repo)
+
+## loaded NI modules
+nimru2k               667648  3
+nipxirmk              258048  1
+nimxdfk               573440  5 nimru2k
+nimdbgk               483328  7 nimru2k,nipxirmk,nimxdfk
+nidimk                344064  6 nimru2k,nipxirmk
+niorbk                126976  5 nimdbgk,nimru2k,nipxirmk,nimxdfk,nidimk
+nipalk               1015808  12 nimdbgk,nimru2k,niorbk,nipxirmk,nimxdfk,nidimk
+nikal                 196608  7 nimdbgk,nimru2k,niorbk,nipxirmk,nimxdfk,nidimk,nipalk
+
+## /dev/nipalk
+crw-rw-rw- 1 root root 240, 0 Dec  5 20:53 /dev/nipalk
+
+## dmesg usb/ni events (full)
+[    1.343441] usb 1-2: new full-speed USB device number 3 using uhci_hcd
+[    1.482723] usb 1-2: New USB device found, idVendor=0e0f, idProduct=0002, bcdDevice= 1.00
+[    1.482789] usb 1-2: New USB device strings: Mfr=1, Product=2, SerialNumber=0
+[    1.482833] usb 1-2: Product: VMware Virtual USB Hub
+[    1.482866] usb 1-2: Manufacturer: VMware, Inc.
+[    2.180303] usb 1-2.1: new full-speed USB device number 4 using uhci_hcd
+[    2.613725] usb 1-2.1: New USB device found, idVendor=3923, idProduct=717b, bcdDevice= 1.04
+[    2.613812] usb 1-2.1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[    2.613877] usb 1-2.1: Product: NI USB-6009
+[    2.613916] usb 1-2.1: Manufacturer: National Instruments
+[    2.613963] usb 1-2.1: SerialNumber: 0302BEF2
+[    6.332693] nikal: loading out-of-tree module taints kernel.
+[    6.332702] nikal: module license 'Copyright (c) 2002-2026 National Instruments Corporation.  All Rights Reserved.  Any and all use of the copyrighted materials is subject to the then current terms and conditions of the applicable license agreement, which can be found at <http://www.ni.com/linux/>.' taints kernel.
+[    6.332710] nikal: module verification failed: signature and/or required key missing - tainting kernel
+[    6.332712] nikal: module license taints kernel.
+[  685.146720] usb 1-2.1: authorized to connect
+[  729.743765] usb 1-2.1: USB disconnect, device number 4
+[  738.531081] usb 1-2.1: new full-speed USB device number 5 using uhci_hcd
+[  738.966975] usb 1-2.1: New USB device found, idVendor=3923, idProduct=717b, bcdDevice= 1.04
+[  738.967005] usb 1-2.1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[  738.967008] usb 1-2.1: Product: NI USB-6009
+[  738.967011] usb 1-2.1: Manufacturer: National Instruments
+[  738.967014] usb 1-2.1: SerialNumber: 0302BEF2
