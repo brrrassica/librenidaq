@@ -59,7 +59,51 @@ the `usbmon` capture. That is not achievable on this host; see blocker.
   protocol reference. On this host, **only USB enumeration + re-enumeration traffic** can be
   captured, not NI-DAQmx-driven transfers.
 
+## Root cause (2026-12-06): NI-DAQmx Linux does not support USB-6009 at all
+
+NI-DAQmx full **26.8.0** was installed in the Ubuntu Server 24.04 VM (`renidaq-usb6009`,
+kernel `6.8.0-155-generic`, USB-6009 passed through, serial `0302BEF2`). The runtime is
+healthy and the stack is fully loaded, but the device is never enumerated. Evidence in
+`artifacts/daqmx-linux-usb6009-unsupported/`:
+
+- `DAQmxGetSysDevNames` returns rc=0 with an **empty device list** (probe: `daqprobe.c`).
+- `DAQmxCreateTask`/error-string round-trip works (rc=-200604 "NULL pointer was passed for a
+  required parameter"), so the library itself is functioning — it just has no device.
+- `lsni -e daqmx -v -u -a` → `No resources found`, as root too (not a permissions issue).
+- The device enumerated **before** the NI modules loaded (t=2.2s vs t=6.3s), so we re-plugged
+  it after boot: a genuine hotplug event (dmesg t=738.5s, device number 5) **after** the full
+  NI stack was up produced **zero** nipalk log lines and still no `Dev1`. Hotplug ordering
+  eliminated as a cause.
+- `systemctl restart nipal nimxssvr nidevldu nidrum` then rescan: still nothing.
+- No `niusb6009` (or any `*niusb*`) module exists in `/lib/modules`, and `apt-cache search
+  ni-daqmx | grep -i usb` finds **no USB device-support package** in the 2026 Q4 repo. The
+  DAQmx kernel modules present (nistc2, nidmxf, nimxsdr, …) are all PCI/PXI bus drivers.
+- NI's own documentation confirms this is by design, not an installation fault:
+  - NI KB "USB DAQ Devices Support For Linux": *"all USB Multifunction DAQ devices are not
+    supported on Linux distributions yet."*
+  - NI-DAQmx for Linux readme (e.g. 21.3, `ni.com/pdf/manuals/378678b.html`): supported-device
+    tables check **no USB column** for X/M/AO/TIO/DSA series; the "Low-Cost USB" section
+    (which lists NI USB-6009) exists only in the **Windows** readme (`374768ak.html`).
+  - NI forum (NI staff, 2020): *"all USB devices (except for USB cDAQ) are excluded in the NI
+    Linux device drivers since the release in 2018"*; a Feb 2025 report shows USB-6501 failing
+    identically on 2025 Q1 drivers.
+- The 2026 Q4 driver zip (`NILinux2026Q4DeviceDrivers.zip`) contains only distro
+  metapackages — no per-device readme contradicting the above.
+
+**Consequence for Phase 1:** an NI-DAQmx-driven `usbmon` capture of the USB-6009 on Linux is
+impossible with any shipping NI-DAQmx Linux release. `nisyscfg` seeing the hardware earlier
+was device detection by System Configuration, not DAQmx driver support (and after the replug
+it no longer lists the device either). The five remaining Phase-1 goals (non-enumeration
+control transfers, AO bulk-OUT command codes, AI bulk-IN sample format, firmware download,
+calibration location/format) therefore need either:
+
+1. a **Windows VM** guest with full NI-DAQmx + USB passthrough + Wireshark usbmon capture
+   (the only full-DAQmx path that drives a USB-6009), or
+2. NI-DAQmx Base 15.0 on an old-kernel guest (drives USB-6009, but is `DAQmxBase*`, EOL, and
+   was ruled insufficient for this project), or
+3. accepting the documented negative result and leaving Phase-2 NI wiring gated.
+
 ## Not claimed
 
 No NI wire opcodes are invented. Enumeration facts above are verified observation, not verified
-NI command protocol.
+NI command protocol. Nothing in this document was derived from disassembly of NI binaries.
