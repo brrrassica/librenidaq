@@ -8,7 +8,7 @@ STUB_SO := $(BUILD)/libnidaqmx.so
 VENV ?= /tmp/opencode/qamviz-venv
 PYTHON := $(shell command -v $(VENV)/bin/python 2>/dev/null || command -v python3)
 
-.PHONY: all stub build test clean refresh-symbols
+.PHONY: all stub build test clean refresh-symbols usb-probe
 
 all: build
 
@@ -28,6 +28,12 @@ test: build
 
 refresh-symbols:
 	$(PYTHON) tools/gen_stub.py --from-install
+
+usb-probe: $(BUILD)/usb6009_probe
+
+$(BUILD)/usb6009_probe: harness/usb6009_probe.c src/usb6009.c src/usb6009.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -Isrc -o $@ harness/usb6009_probe.c src/usb6009.c $(shell pkg-config --cflags --libs libusb-1.0)
 
 clean:
 	rm -rf $(BUILD) artifacts/*.log artifacts/*.pcapng
