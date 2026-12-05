@@ -33,6 +33,10 @@ pathlib.Path(LOG).write_text("")
 with open(LOG, "a") as log:
     log.write(f"# librenidaq ABI trace\n# library: {LIB}\n")
 
+# Point the shim at the same trace file the harness is filling in; the shim
+# otherwise falls back to /tmp/librenidaq.log.
+os.environ["LIBRENIDAQ_LOG"] = str(LOG)
+
 import nidaqmx  # noqa: E402
 from nidaqmx.system import System  # noqa: E402
 from nidaqmx import Task  # noqa: E402
