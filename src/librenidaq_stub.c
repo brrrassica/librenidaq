@@ -51,8 +51,8 @@ static int32_t default_rc(void)
 static int32_t write_string_attribute(char *buffer, int buffer_size, const char *value)
 {
     uint32_t needed = (uint32_t)strlen(value) + 1;
-    if (buffer_size == 0) {
-        return (int32_t)needed;
+    if (buffer == NULL || buffer_size <= 0) {
+        return (int32_t)needed;  /* size query: no write, report required size */
     }
     if ((uint32_t)buffer_size < needed) {
         return -200228;  /* BUFFER_TOO_SMALL_FOR_STRING */
@@ -920,7 +920,7 @@ EXPORT int32_t DAQmxGetTaskAttribute(
     case 0x230E: {  /* device names */
         int buffer_size;
         va_list args;
-        const char *text = attribute == 0x1276 ? "librenidaq-task" : attribute == 0x230E ? "Dev1" : "Dev1/ao0";
+        const char *text = attribute == 0x1276 ? "librenidaq-task" : attribute == 0x230E ? "Dev1" : last_created_chan;
         va_start(args, value);
         buffer_size = va_arg(args, int);
         va_end(args);
@@ -1034,7 +1034,14 @@ EXPORT int32_t DAQmxReadAnalogF64(
         memset(data, 0, (size_t)array_size * sizeof(*data));
     }
     if (read != NULL) {
-        *read = samples_per_channel;
+        int32_t provided = (int32_t)array_size;  /* samples actually written */
+        if (samples_per_channel < 0) {
+            /* DAQmx_Val_Read_All_Available_Samples (-1): report what we
+             * provided, not the sentinel. */
+            *read = provided;
+        } else {
+            *read = samples_per_channel < provided ? samples_per_channel : provided;
+        }
     }
     return 0;
 }

@@ -15,9 +15,9 @@ all: build
 stub:
 	$(PYTHON) tools/gen_stub.py
 
-build: stub $(STUB_SO)
+build: $(STUB_SO)
 
-$(STUB_SO): $(STUB_SRC)
+$(STUB_SO): $(STUB_SRC) stub
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
