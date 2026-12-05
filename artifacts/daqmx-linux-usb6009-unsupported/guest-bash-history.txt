@@ -1,0 +1,22 @@
+# Provenance: guest shell history from the Ubuntu Server 24.04 VM `renidaq-usb6009`
+# (kernel 6.8.0-155-generic, serial 0302BEF2), extracted 2026-12-06 immediately before
+# the VM was destroyed. Shows the exact NI-DAQmx 26.8 install steps used for the
+# root-cause experiment in this directory. /tmp files (daqprobe.c, daqmx diag) were
+# cleared by the clean shutdown; both had already been extracted and committed.
+nidaq
+sudo apt update
+ls
+passwd
+sudo su
+nano /etc/apt/sources.list
+sudo nano /etc/apt/sources.list
+sudo apt update
+sudo apt install ni-hardware-manager
+sudo apt upgrade -y
+df -h
+sudo apt install  ni-software-2026-noble
+sudo apt autoremove
+sudo apt-get install -y ni-daqmx libnidaqmx-devel
+sudo dkms autoinstall
+sudo reboot
+ls
