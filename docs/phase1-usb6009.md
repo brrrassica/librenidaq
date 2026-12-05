@@ -93,15 +93,10 @@ healthy and the stack is fully loaded, but the device is never enumerated. Evide
 **Consequence for Phase 1:** an NI-DAQmx-driven `usbmon` capture of the USB-6009 on Linux is
 impossible with any shipping NI-DAQmx Linux release. `nisyscfg` seeing the hardware earlier
 was device detection by System Configuration, not DAQmx driver support (and after the replug
-it no longer lists the device either). The five remaining Phase-1 goals (non-enumeration
-control transfers, AO bulk-OUT command codes, AI bulk-IN sample format, firmware download,
-calibration location/format) therefore need either:
-
-1. a **Windows VM** guest with full NI-DAQmx + USB passthrough + Wireshark usbmon capture
-   (the only full-DAQmx path that drives a USB-6009), or
-2. NI-DAQmx Base 15.0 on an old-kernel guest (drives USB-6009, but is `DAQmxBase*`, EOL, and
-   was ruled insufficient for this project), or
-3. accepting the documented negative result and leaving Phase-2 NI wiring gated.
+it no longer lists the device either). **This Ubuntu VM has since been destroyed** (2026-12-06,
+after evidence extraction); all evidence from it lives in this repository. Phase-1 evidence
+continues on a Windows 11 IoT LTSC guest with full NI-DAQmx (the only full-DAQmx path that
+drives a USB-6009).
 
 ## Not claimed
 
