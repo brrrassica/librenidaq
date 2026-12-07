@@ -7,6 +7,7 @@ bulk IN EP1_IN probe rc=-7 transferred=0 (no NI protocol; timeout expected)
 -- framed protocol probes (templates from committed captures) --
 ao_write ao0 0.0V rc=0 raw_code=0xfff7
 ao_write ao0 2.5V raw_code=0x07e8
-ai_on_demand_raw rc=0 code=0xc77c
-ai_timed 1kS/s 2ch n=200 rc=0 got=400 first=c780 c780 c76c c778
+ai_on_demand_raw rc=0 code=0xbee8
+ai_on_demand_volts rc=0 0.0216 V (empirical loopback fit)
+ai_timed 1kS/s 2ch n=200 rc=0 got=400 first=bf00 c780 bef4 c76c
 OK closed.

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct nidaq_usb6009 {
     libusb_context *ctx;
@@ -52,6 +53,13 @@ int nidaq_usb6009_open(nidaq_usb6009 **out)
         /* Read-only operations (descriptors) still work without the claim. */
         dev->claimed = 0;
     }
+
+    /* Empirically (loopback experiments 2026-12-07): an AO on-demand write
+     * issued immediately after interface claim is ignored by the device
+     * (ai0 loopback still reads ~0 V); either a >=300 ms settle after open
+     * or a second write makes writes take effect. NI's driver masks this
+     * with its multi-second EEPROM calibration sweep at open. Settle here. */
+    usleep(300000);
 
     *out = dev;
     return 0;
@@ -336,6 +344,28 @@ int nidaq_usb6009_ai_on_demand_raw(nidaq_usb6009 *dev, uint16_t *code)
     (void)nidaq_usb6009_cmd(dev, TPL[13], 6);
     (void)nidaq_usb6009_cmd(dev, TPL[14], 6);
     (void)nidaq_usb6009_cmd(dev, TPL[15], 6);
+    return 0;
+}
+
+/* Empirical code->volts fit for the captured on-demand template, measured
+ * by driving ao0 through this same transport and reading ai0 through the
+ * jumpered loopback (artifacts/usb6009-win-vm-daqmx/loopback-sweep.txt):
+ * 11 points 0..5 V, least-squares fit, max deviation 6.4 mV. These are
+ * OUR measured constants, not NI's. */
+#define AI_ONDEMAND_SLOPE     1571.227
+#define AI_ONDEMAND_INTERCEPT (-16677.86)
+
+int nidaq_usb6009_ai_on_demand_volts(nidaq_usb6009 *dev, double *volts)
+{
+    if (volts == NULL) {
+        return -1;
+    }
+    uint16_t code = 0;
+    int rc = nidaq_usb6009_ai_on_demand_raw(dev, &code);
+    if (rc != 0) {
+        return rc;
+    }
+    *volts = ((int16_t)code - AI_ONDEMAND_INTERCEPT) / AI_ONDEMAND_SLOPE;
     return 0;
 }
 

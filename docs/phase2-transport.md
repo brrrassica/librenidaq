@@ -61,18 +61,48 @@ AO write sequence `[0.0, 1.25, 2.5, 3.75]` ACKed frame-by-frame; AI read
 sequence returns 8 raw codes
 (`artifacts/usb6009-win-vm-daqmx/abi-usb.log`, `live-ai-ondemand-x8.txt`).
 
+## AI volts conversion (empirical, loopback-verified)
+
+With `ao0` jumpered to `ai0`, ao0 was driven through this same transport and
+ai0 read back through the captured on-demand template — 11 points, 0–5 V
+(`loopback-sweep.txt` in the artifacts directory). Least-squares fit of the
+signed raw code:
+
+```
+volts = (code - (-16677.86)) / 1571.227
+```
+
+Max deviation from the line: 6.4 mV; the full-stack check
+(`nidaqmx-python` → shim → device, `loopback-abi.txt`) reads back commanded
+AO voltages within ~5 mV (1–5 V; ~17 mV at the 0 V point, dominated by the
+AO empirical fit). These are librenidaq's own measured constants — not NI's.
+`DAQmxReadAnalogF64` in USB mode applies this fit by default;
+`LIBRENIDAQ_AI_RAW=1` returns raw codes instead, `LIBRENIDAQ_AI_SCALE`
+replaces the slope. The fit is valid for ai0 with the captured on-demand
+template; other channels/ranges were not loopback-verified.
+
+Cross-check: a floating ai0 reads ~-14500 codes → ~1.36 V, matching what
+NI-DAQmx reported (~1.4 V) before the VM was shut down.
+
+## Open-time AO quirk (empirical)
+
+The first AO on-demand write issued immediately after interface claim is
+ignored by the device (loopback still reads ~0 V); either a >=300 ms settle
+after open or a second write makes writes take effect. `nidaq_usb6009_open`
+therefore settles 300 ms after claiming the interface. NI's driver masks
+the same quirk with its multi-second EEPROM calibration sweep at open.
+
 ## Honest limitations (tracked)
 
-1. **AI volts conversion unverified**: NI reports ~+1.40 V for codes
-   `0xc76c..0xc784`; the code→volts mapping (and its calibration constants)
-   is not derived. Raw codes are returned as doubles; `LIBRENIDAQ_AI_SCALE`
-   applies a manual multiplier. Needs a loopback experiment (drive a known
-   AO voltage, read AI) — possible with the same transport.
+1. ~~AI volts conversion unverified~~ **Resolved**: loopback-verified empirical
+   fit, max deviation 6.4 mV on ai0 (see "AI volts conversion" above). Not
+   yet verified for other channels or AI ranges.
 2. **AO volts→code model is an empirical fit** (slope 813.25, offset −9.25
    from the captured pairs; ao1 deviates ~20 codes at 4 V). Per-channel
    factory-cal coefficients are readable from the EEPROM sweep in
    `reset.pcapng` — parsing them is future work.
 3. **Timed template is 2-channel only** (that is what was captured);
-   1-channel timed config words not yet captured (VM destroyed).
+   1-channel timed config words not yet captured (VM shut down; it can be
+   re-created if ever needed).
 4. Only on-demand + finite timed AI and on-demand AO are implemented;
    continuous acquisition, counters, DIO are not.
