@@ -48,7 +48,15 @@ SPECIAL = {
 {
     (void)error_code;
     log_call("DAQmxGetErrorString");
-    return write_error_string(buffer, buffer_size, "librenidaq stub error");
+    const char *msg = "librenidaq stub error";
+    switch (error_code) {
+    case -5001: msg = "librenidaq: bad arguments"; break;
+    case -5002: msg = "librenidaq: USB-6009 not available (set LIBRENIDAQ_USB=1, check cabling/VMware passthrough)"; break;
+    case -5003: msg = "librenidaq: AO transport error (framed write failed)"; break;
+    case -5004: msg = "librenidaq: AI transport error (framed read failed)"; break;
+    default: break;
+    }
+    return write_error_string(buffer, buffer_size, msg);
 }""",
     "DAQmxGetExtendedErrorInfo": """EXPORT int32_t DAQmxGetExtendedErrorInfo(
     char *buffer, uint32_t buffer_size)
@@ -214,9 +222,30 @@ SPECIAL = {
     (void)auto_start;
     (void)timeout;
     (void)data_layout;
-    (void)data;
     (void)reserved;
     log_call("DAQmxWriteAnalogF64");
+    if (usb_mode()) {
+        if (data == NULL || samples_per_channel <= 0) {
+            return -5001;  /* librenidaq: bad arguments */
+        }
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;  /* librenidaq: USB-6009 not available */
+        }
+        /* On-demand single-sample writes per captured frame template. */
+        int32_t w = 0;
+        for (int32_t i = 0; i < samples_per_channel; i++) {
+            int rc = nidaq_usb6009_ao_write(dev, 0, data[i], NULL);
+            if (rc != 0) {
+                return -5003;  /* librenidaq: AO transport error */
+            }
+            w++;
+        }
+        if (written != NULL) {
+            *written = w;
+        }
+        return 0;
+    }
     if (written != NULL) {
         *written = samples_per_channel;
     }
@@ -232,6 +261,38 @@ SPECIAL = {
     (void)fill_mode;
     (void)reserved;
     log_call("DAQmxReadAnalogF64");
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;  /* librenidaq: USB-6009 not available */
+        }
+        /* On-demand reads: one captured command template per sample.
+         * HONEST LIMITATION: the raw ADC code -> volts conversion is not
+         * verified yet; values are returned as raw codes unless
+         * LIBRENIDAQ_AI_SCALE is set (documented in artifacts README). */
+        double scale = 1.0;
+        const char *s = getenv("LIBRENIDAQ_AI_SCALE");
+        if (s != NULL) {
+            scale = strtod(s, NULL);
+        }
+        uint32_t want = samples_per_channel < 0
+            ? array_size : (uint32_t)samples_per_channel;
+        if (want > array_size) {
+            want = array_size;
+        }
+        uint32_t n = 0;
+        for (; n < want; n++) {
+            uint16_t code = 0;
+            if (nidaq_usb6009_ai_on_demand_raw(dev, &code) != 0) {
+                break;
+            }
+            data[n] = (double)(int16_t)code * scale;
+        }
+        if (read != NULL) {
+            *read = (int32_t)n;
+        }
+        return n == want ? 0 : -5004;  /* librenidaq: AI transport error */
+    }
     if (data != NULL && array_size > 0) {
         memset(data, 0, (size_t)array_size * sizeof(*data));
     }
@@ -319,6 +380,30 @@ def main() -> None:
 
 static char last_created_chan[256] = "Dev1/ao0";
 static int32_t last_created_chan_type = 10102;  /* ChannelType.ANALOG_OUTPUT */
+
+/* ---- Optional real transport (Phase 2), enabled by LIBRENIDAQ_USB=1 ------
+ * Routes AO/AI calls through the clean-room libusb layer in usb6009.c using
+ * the framed command templates verified in artifacts/usb6009-win-vm-daqmx. */
+#include "usb6009.h"
+
+static int usb_mode(void)
+{{
+    const char *s = getenv("LIBRENIDAQ_USB");
+    return s != NULL && s[0] == '1';
+}}
+
+static nidaq_usb6009 *usb_open(void)
+{{
+    static nidaq_usb6009 *dev;
+    static int tried;
+    if (!tried) {{
+        tried = 1;
+        if (nidaq_usb6009_open(&dev) != 0) {{
+            dev = NULL;
+        }}
+    }}
+    return dev;
+}}
 
 static const char *log_path(void)
 {{

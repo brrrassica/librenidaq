@@ -1,0 +1,12 @@
+USB6009 opened via libusb
+  vid=0x3923 pid=0x717b bcdUSB=0x0200 bcdDevice=0x0104 speed=full (12Mbps)
+  manufacturer='National Instruments' product='NI USB-6009' serial='0302BEF2'
+  numInterfaces=1 endpoints_iface0=4
+control GET_DESCRIPTOR string0 rc=4 (ok)
+bulk IN EP1_IN probe rc=-7 transferred=0 (no NI protocol; timeout expected)
+-- framed protocol probes (templates from committed captures) --
+ao_write ao0 0.0V rc=0 raw_code=0xfff7
+ao_write ao0 2.5V raw_code=0x07e8
+ai_on_demand_raw rc=0 code=0xc77c
+ai_timed 1kS/s 2ch n=200 rc=0 got=400 first=c780 c780 c76c c778
+OK closed.
