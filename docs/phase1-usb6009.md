@@ -33,14 +33,50 @@ them via libusb.
 - Raw fallback `usbmon-enumeration.bin` also saved. Reproduce with
   `scripts/phase1-probe.sh` or `scripts/capture-usb.sh 1 <dev> out.pcapng`.
 
-## What is NOT yet captured (honest gap)
+## Windows 11 guest: full NI-DAQmx wire evidence captured (2026-12-07)
 
-The five Phase-1 goals (control transfers beyond enumeration, AO bulk-OUT codes, AI bulk-IN
-samples, **firmware-download transfers**, calibration location/format) require **NI-DAQmx to
-drive the device** so that `nidaqmx-python` calls generate USB traffic to correlate against
-the `usbmon` capture. That is not achievable on this host; see blocker.
+NI-DAQmx 26.8 (69 nipkg packages) installed in the Windows 11 IoT LTSC guest
+(`sales@172.16.25.128`), where the USB-6009 is passed through from the host
+(`USB\VID_3923&PID_717B\0302BEF2`, `Dev1` in DAQmx, driver `niemrkw.sys`).
+`nidaqmx` 1.7.0 (Python 3.15) drives `nicaiu.dll`; the host captured **all bus
+traffic on `usbmon1`** with tshark while the guest ran the phase driver
+`tools/win-guest/daqmx_driver.py` (markers `[HH:MM:SS.mmm]` correlate with the pcap).
 
-## Blocker (user action needed; not a librenidaq bug)
+Evidence bundle: **`artifacts/usb6009-win-vm-daqmx/`** (README there details every
+observation + SHA256SUMS). Highlights — all directly observed, no disassembly:
+
+- **AO bulk-OUT format**: 16-byte framed command on EP1 OUT
+  (`00010010 000c 010e 0221 <u16 DAC code> 0000`), ACKed by a 12-byte EP1 IN
+  frame. Observed codes: 0 V→`fff7`, 1 V→`0324`, 2.5 V→`07e8`, 5 V→`0fd9`
+  (≈810 codes/V, 12-bit DAC + offset calibration), both-channel write packs two
+  codes. Written values confirmed: on-demand writes of 0.0/2.5/5.0/1.0/0.0 V
+  and [1.0, 4.0] V all succeeded.
+- **AI bulk-IN**: on-demand reads return 2-byte raw ADC codes on EP2 IN
+  (`c784`, …); timed acquisitions programmed via a 28-byte config frame
+  (sample-interval word `0x2710` = 10000 ↔ 1 kS/s), start/stop commands
+  (`0113 02` / `0115 02`), then sample streaming on EP2 IN. Verified at
+  1 kS/s ±10 V, 1 kS/s ±1 V, 100 S/s, 24 kS/s (2 ch × 2400 samples).
+- **Firmware download: none observed.** Max bulk-OUT frame across all captures
+  is 28 bytes; the USB-6009 firmware is flash-resident — device open triggers
+  no image upload. This closes the "firmware-download transfers" goal with an
+  honest negative result.
+- **Calibration location/format**: at task open, DAQmx reads the factory-cal
+  table from device EEPROM over the bulk protocol — memory-read command
+  (`0114 02 04` + address) sweeping 0x0000→0x10000+ in 0x2000 steps, 48-byte
+  framed responses carrying 32-byte data blocks of float32-like cal values
+  (see `reset.pcapng`). Host side stores nothing cal-related:
+  `C:\ProgramData\National Instruments` holds only installer caches; device
+  binding is registry-only (Enum key → service `niemrkw`). `self_cal` is
+  unsupported on this device (-200445) — evidence captured.
+- **Capability facts proven via DAQmx errors on wire**: AO is OnDemand-only
+  (SampClk → -200077 "Possible Values: DAQmx_Val_OnDemand"); AO default ±10 V
+  rejected (range 0–5 V); AI max rate 48 kS/s (50 kHz rejected); AI ranges
+  ±1/1.25/2/2.5/4/5/10/20 V.
+- **Metadata queries touch no wire traffic** (`enumerate.pcapng` = idle bus):
+  product/serial/ranges come from host caches; product_num 29051 (0x717B),
+  serial 50511602 (0x0302BEF2).
+
+## Blocker — NI-DAQmx on Linux (historical; superseded by the Windows-VM captures above)
 
 - `nidaqmx installdriver` supports only ubuntu/opensuse/rhel; **rejects Omarchy**.
 - NI-DAQmx Base 15.0.0 installed (AUR `ni-daqmx-base-bin`, inner RPMs extracted, `ldconfig`

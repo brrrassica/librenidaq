@@ -1,0 +1,21 @@
+[12:13:12.317] PHASE enumerate BEGIN
+[12:13:12.398] system.devices=['Dev1']
+[12:13:12.398] OK   product_type = 'USB-6009'
+[12:13:12.407] OK   product_num = 29051
+[12:13:12.433] OK   serial_num = 50511602
+[12:13:12.433] OK   ai_chans = [PhysicalChannel(name=Dev1/ai0), PhysicalChannel(name=Dev1/ai1), PhysicalChannel(name=Dev1/ai2), PhysicalChannel(name=Dev1/ai3), PhysicalChannel(name=Dev1/ai4), PhysicalChannel(name=Dev1/ai5), PhysicalChannel(name=Dev1/ai6), PhysicalChannel(name=Dev1/ai7)]
+[12:13:12.433] OK   ao_chans = [PhysicalChannel(name=Dev1/ao0), PhysicalChannel(name=Dev1/ao1)]
+[12:13:12.438] OK   ai_min_rng = [-1.0, 1.0, -1.25, 1.25, -2.0, 2.0, -2.5, 2.5, -4.0, 4.0, -5.0, 5.0, -10.0, 10.0, -20.0, 20.0]
+[12:13:12.442] OK   ao_min_rng = [0.0, 5.0]
+[12:13:12.442] ERR  cal_acc_gain: AttributeError: 'Device' object has no attribute 'cal_acc_gain'
+[12:13:12.442] ERR  cal_acc_offset: AttributeError: 'Device' object has no attribute 'cal_acc_offset'
+[12:13:12.442] ERR  cal_exp_date: AttributeError: 'Device' object has no attribute 'cal_exp_date'
+[12:13:12.442] ERR  cal_last_date: AttributeError: 'Device' object has no attribute 'cal_last_date'
+[12:13:12.442] ERR  cal_last_temp: AttributeError: 'Device' object has no attribute 'cal_last_temp'
+[12:13:12.462] ERR  cal_dev_temp: DaqError: Device does not support this property.
+
+Property: DAQmx_Cal_DevTemp
+
+Status Code: -200197
+[12:13:12.462] OK   usb_pid = None
+[12:13:12.462] PHASE enumerate END
