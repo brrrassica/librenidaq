@@ -120,6 +120,22 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
                                unsigned n_samples, uint16_t *codes,
                                size_t max_codes, size_t *got);
 
+/* AI continuous acquisition (aicont.pcapng grammar): same config chain as
+ * finite except the acquisition-mode word (P4 byte 7: 02) and the sample
+ * count word (P6: 0); the buffer arm carries the 0x7fffffff streaming
+ * budget and each consumed 800-byte EP2 chunk is credited back with the
+ * captured 00 11 02 03 command (no ACK) carrying
+ * 0x7fffffff - (i+1)*800. reads deliver whole chunks as they arrive;
+ * codes must accept at least 400 codes (800 bytes / 2) per call. */
+int nidaq_usb6009_ai_cont_start(nidaq_usb6009 *dev, unsigned rate_hz,
+                                unsigned n_chan, unsigned chan_lo);
+int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
+                               size_t max_codes, size_t *got);
+int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev);
+/* Nonzero while a continuous AI session is streaming (for shim-side
+ * start/stop bookkeeping). */
+int nidaq_usb6009_cont_active(nidaq_usb6009 *dev);
+
 #ifdef __cplusplus
 }
 #endif

@@ -13,6 +13,14 @@ struct nidaq_usb6009 {
     libusb_device_handle *handle;
     int claimed;
     int detached;
+    /* Continuous AI session (aicont.pcapng): one 800-byte EP2 chunk in
+     * flight, FIFO credit accounting between chunks. */
+    int cont_active;
+    unsigned cont_rate;
+    unsigned cont_nchan;
+    unsigned cont_credit_k;     /* credit commands sent so far */
+    int cont_done;              /* current chunk completed */
+    struct libusb_transfer *cont_t;
 };
 
 int nidaq_usb6009_open(nidaq_usb6009 **out)
@@ -417,6 +425,9 @@ static const uint8_t POST1[] = { 0x01,0x0b,0x02,0x00,0x00,0x00 };
 static const uint8_t POST2[] = { 0x01,0x0c,0x02,0x00,0x00,0x00 };
 static const uint8_t POST3[] = { 0x01,0x0c,0x02,0x03,0x00,0x00 };
 static const uint8_t POST4[] = { 0x01,0x0d,0x02,0x00,0x00,0x00 };
+/* Streaming status polls (timed + continuous, captures both). */
+static const uint8_t POLL_C[]  = { 0x01,0x13,0x02,0x03,0x00,0x00 };
+static const uint8_t POLL2_C[] = { 0x01,0x10,0x02,0x03,0x00,0x00 };
 
 int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
                                unsigned n_chan, unsigned chan_lo,
@@ -590,4 +601,237 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     }
     free(buf);
     return transferred > 0 ? 0 : -9;
+}
+
+/* ---- Continuous AI (aicont.pcapng) -------------------------------------- */
+
+#define CONT_CHUNK_BYTES 800u
+
+/* Captured continuous config: P4 byte 7 is 02 (finite: 01) and P6's sample
+ * word is 0 (ai.pcapng finite: n_samples). Everything else matches the
+ * finite chain; the arm carries the 0x7fffffff streaming budget. */
+int nidaq_usb6009_ai_cont_start(nidaq_usb6009 *dev, unsigned rate_hz,
+                                unsigned n_chan, unsigned chan_lo)
+{
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    if ((n_chan != 1 && n_chan != 2) || (n_chan == 2 && chan_lo != 0) ||
+        (n_chan == 1 && chan_lo > 1)) {
+        return -1; /* only captured channel sets */
+    }
+    if (rate_hz == 0 || rate_hz > 24000000u) {
+        return -1;
+    }
+    uint32_t div24 = 24000000u / rate_hz;
+    if (div24 < 500u || div24 > 0xfffff0u) {
+        return -1; /* observed range */
+    }
+    if (dev->cont_active) {
+        return -2; /* session already running */
+    }
+
+    /* Transition settle, same as finite (ai.pcapng). */
+    usleep(300000);
+
+    uint8_t P1[14] = { 0x01,0x0f,0x02,0x02, 0x00,0x00 };
+    uint8_t P2[10] = { 0x01,0x0e,0x02,0x02, 0x00,0x00 };
+    uint8_t P3[22] = { 0x01,0x10,0x02,0x02, 0x00,0x00,0x00,0x00,
+                       0x27,0x10, 0xff,0xff, 0xd8,0xf0, 0xfd,0xfd };
+    size_t p1_len;
+    P1[6] = 0x00; P1[7] = (uint8_t)(2 + 2 * n_chan);
+    P2[6] = 0x00; P2[7] = (uint8_t)(2 + n_chan);
+    P2[8] = 0x02; P2[9] = (uint8_t)(n_chan == 2 ? 0x02 : 0x00);
+    if (n_chan == 1) {
+        P1[8] = (uint8_t)(chan_lo >> 8);
+        P1[9] = (uint8_t)chan_lo;
+        p1_len = 10;
+    } else {
+        P1[8] = 0x00; P1[9] = 0x00;
+        P1[10] = 0x00; P1[11] = 0x01;
+        P1[12] = 0x00; P1[13] = 0x00;
+        p1_len = 14;
+    }
+    P3[16] = 0x00; P3[17] = (uint8_t)(2 + 2 * n_chan);
+    P3[18] = 0x00; P3[19] = 0x00;
+    P3[20] = 0x00; P3[21] = (uint8_t)(n_chan - 1);
+    /* Acquisition-mode word: continuous (aicont.pcapng frame 506). */
+    static const uint8_t P4[] = { 0x01,0x0e,0x02,0x00, 0x00,0x00,0x02,0x00,0x00,0x00 };
+    uint8_t P5[] = { 0x01,0x16,0x02,0x00, 0x00,0x00, 0x00,0x00,0x00,0x00 };
+    P5[6] = (uint8_t)(div24 >> 24); P5[7] = (uint8_t)(div24 >> 16);
+    P5[8] = (uint8_t)(div24 >> 8); P5[9] = (uint8_t)div24;
+    /* Sample count: 0 for continuous (aicont.pcapng frame 514). */
+    static const uint8_t P6[] = { 0x01,0x0f,0x02,0x00, 0x00,0x00, 0x00,0x00,0x00,0x00 };
+    static const uint8_t START[] = { 0x01,0x13,0x02,0x00,0x00,0x00 };
+    static const uint8_t STOP[]  = { 0x01,0x15,0x02,0x00,0x00,0x00 };
+    static const uint8_t C118[]  = { 0x01,0x18,0x02,0x00,0x00,0x00 };
+    /* Streaming budget: 0x7fffffff (aicont.pcapng frame 531). */
+    static const uint8_t ARM[] = { 0x00,0x12,0x02,0x03, 0x00,0x00,
+                                   0x7f,0xff,0xff,0xff };
+    static const uint8_t Q1[] = { 0x01,0x0f,0x02,0x03,0x00,0x00 };
+    static const uint8_t Q2[] = { 0x01,0x09,0x02,0x03,0x00,0x00 };
+    static const uint8_t Q3[] = { 0x01,0x09,0x02,0x00,0x00,0x00 };
+    static const uint8_t Q4[] = { 0x01,0x0a,0x02,0x00,0x00,0x00 };
+
+    if (nidaq_usb6009_cmd(dev, P1, p1_len) != 0 ||
+        nidaq_usb6009_cmd(dev, P2, sizeof(P2)) != 0 ||
+        nidaq_usb6009_cmd(dev, P3, sizeof(P3)) != 0 ||
+        nidaq_usb6009_cmd(dev, P4, sizeof(P4)) != 0 ||
+        nidaq_usb6009_cmd(dev, P5, sizeof(P5)) != 0 ||
+        nidaq_usb6009_cmd(dev, P6, sizeof(P6)) != 0 ||
+        nidaq_usb6009_cmd(dev, START, sizeof(START)) != 0 ||
+        nidaq_usb6009_cmd(dev, STOP, sizeof(STOP)) != 0 ||
+        nidaq_usb6009_cmd(dev, C118, sizeof(C118)) != 0) {
+        return -6;
+    }
+    (void)send_framed(dev, ARM, sizeof(ARM));
+    (void)nidaq_usb6009_cmd(dev, Q1, sizeof(Q1));
+    (void)nidaq_usb6009_cmd(dev, Q2, sizeof(Q2));
+    (void)nidaq_usb6009_cmd(dev, Q3, sizeof(Q3));
+    (void)nidaq_usb6009_cmd(dev, Q4, sizeof(Q4));
+
+    /* First FIFO credit right after Q4, before the first chunk arrives
+     * (aicont.pcapng frames 548-550). No ACK (next frame follows). */
+    uint8_t CREDIT[] = { 0x00,0x11,0x02,0x03, 0x00,0x00, 0x00,0x00,0x00,0x00 };
+    uint32_t rem = 0x7fffffffu - CONT_CHUNK_BYTES;
+    CREDIT[6] = (uint8_t)(rem >> 24); CREDIT[7] = (uint8_t)(rem >> 16);
+    CREDIT[8] = (uint8_t)(rem >> 8); CREDIT[9] = (uint8_t)rem;
+    (void)send_framed(dev, CREDIT, sizeof(CREDIT));
+
+    dev->cont_active = 1;
+    dev->cont_rate = rate_hz;
+    dev->cont_nchan = n_chan;
+    dev->cont_credit_k = 1;
+    dev->cont_done = 0;
+    dev->cont_t = NULL;
+    return 0;
+}
+
+static void LIBUSB_CALL cont_done_cb(struct libusb_transfer *t)
+{
+    if (t->status == LIBUSB_TRANSFER_COMPLETED ||
+        t->status == LIBUSB_TRANSFER_CANCELLED) {
+        *(int *)t->user_data = 1;
+    }
+}
+
+/* Read whole 800-byte chunks as they arrive, crediting each consumed chunk
+ * with the captured 00 11 02 03 command (aicont.pcapng: credit #1 right
+ * after Q4, then one per full chunk; the final partial chunk gets none). */
+int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
+                               size_t max_codes, size_t *got)
+{
+    if (dev == NULL || codes == NULL || got == NULL || !dev->cont_active) {
+        return -1;
+    }
+    *got = 0;
+    size_t total = 0;
+    /* Chunk cadence: 800 bytes = 400/n_chan samples. Budget ~3 chunks +
+     * headroom, at least 2 s. */
+    unsigned chunk_ms = CONT_CHUNK_BYTES * 1000u /
+                        (dev->cont_nchan * 2u * dev->cont_rate);
+    unsigned budget_ms = 3u * chunk_ms + 1000u;
+    if (budget_ms < 2000u) {
+        budget_ms = 2000u;
+    }
+
+    while (max_codes - total >= CONT_CHUNK_BYTES / 2u) {
+        uint8_t *chunk = (uint8_t *)malloc(CONT_CHUNK_BYTES);
+        if (chunk == NULL) {
+            return -8;
+        }
+        struct libusb_transfer *t = libusb_alloc_transfer(0);
+        if (t == NULL) {
+            free(chunk);
+            return -8;
+        }
+        int done = 0;
+        libusb_fill_bulk_transfer(t, dev->handle, NIDAQ_USB6009_EP2_IN,
+                                  chunk, CONT_CHUNK_BYTES, cont_done_cb,
+                                  &done, 0);
+        int src = libusb_submit_transfer(t);
+        if (src != 0) {
+            libusb_free_transfer(t);
+            free(chunk);
+            return src;
+        }
+
+        unsigned waited = 0;
+        while (!done && waited <= budget_ms) {
+            usleep(64000);
+            waited += 64;
+            struct timeval tv = { 0, 0 };
+            libusb_handle_events_timeout(dev->ctx, &tv);
+            if (done) {
+                break;
+            }
+            /* Status polls run during continuous streaming too
+             * (aicont.pcapng: 01 13 02 03 -> 10-B ACK, 01 10 02 03 -> 6-B). */
+            (void)cmd_status_ack(dev, POLL_C, sizeof(POLL_C));
+            (void)cmd_status_ack(dev, POLL2_C, sizeof(POLL2_C));
+        }
+        if (!done) {
+            libusb_cancel_transfer(t);
+            struct timeval tv = { 1, 0 };
+            libusb_handle_events_timeout(dev->ctx, &tv);
+            libusb_free_transfer(t);
+            free(chunk);
+            return total > 0 ? 0 : -7;  /* stream stalled */
+        }
+        int nbytes = (int)t->actual_length;
+        libusb_free_transfer(t);
+
+        size_t n_codes = (size_t)nbytes / 2u;
+        for (size_t i = 0; i < n_codes && total < max_codes; i++) {
+            codes[total++] = (uint16_t)((chunk[2 * i] << 8) | chunk[2 * i + 1]);
+        }
+        free(chunk);
+
+        if ((size_t)nbytes == CONT_CHUNK_BYTES) {
+            /* Credit the consumed chunk (no ACK per capture). */
+            if (dev->cont_credit_k < 0x7fffffffu / CONT_CHUNK_BYTES) {
+                dev->cont_credit_k++;
+                uint32_t rem = 0x7fffffffu -
+                               dev->cont_credit_k * CONT_CHUNK_BYTES;
+                uint8_t CREDIT[] = { 0x00,0x11,0x02,0x03, 0x00,0x00,
+                                     0x00,0x00,0x00,0x00 };
+                CREDIT[6] = (uint8_t)(rem >> 24);
+                CREDIT[7] = (uint8_t)(rem >> 16);
+                CREDIT[8] = (uint8_t)(rem >> 8);
+                CREDIT[9] = (uint8_t)rem;
+                (void)send_framed(dev, CREDIT, sizeof(CREDIT));
+            }
+        } else {
+            /* Partial chunk: device flushed on teardown; stop reading. */
+            break;
+        }
+    }
+    *got = total;
+    return 0;
+}
+
+int nidaq_usb6009_cont_active(nidaq_usb6009 *dev)
+{
+    return dev != NULL && dev->cont_active;
+}
+
+/* Teardown exactly as captured: 01 0b / 01 0c / 01 0c 02 03, then (after
+ * the device flushes its FIFO remainder) 01 0d. */
+int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev)
+{
+    if (dev == NULL || !dev->cont_active) {
+        return 0;
+    }
+    (void)cmd_status_ack(dev, POST1, sizeof(POST1));
+    (void)cmd_status_ack(dev, POST2, sizeof(POST2));
+    (void)cmd_status_ack(dev, POST3, sizeof(POST3));
+    /* Give the device a moment to flush the FIFO remainder (capture: the
+     * partial chunk lands between POST3 and POST4); any pending read is
+     * cancelled and dropped. */
+    struct timeval tv = { 0, 200 * 1000 };
+    libusb_handle_events_timeout(dev->ctx, &tv);
+    (void)cmd_status_ack(dev, POST4, sizeof(POST4));
+    dev->cont_active = 0;
+    dev->cont_credit_k = 0;
+    return 0;
 }
