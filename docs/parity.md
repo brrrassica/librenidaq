@@ -19,13 +19,13 @@ wire facts).
 | Task lifecycle | CreateTask / ClearTask / StartTask / StopTask / WaitUntilTaskDone | n/a | **state** (round 1: registry, unique handles, channel/timing state) | none needed | 1 |
 | AO on-demand | CreateAOVoltageChan + WriteAnalogF64 | yes (2 ch, 12-bit) | **real** (ao0; per-channel routing in round 1) | ao.pcapng | done |
 | AI on-demand | CreateAIVoltageChan + ReadAnalogF64 | yes (8 SE / 4 Diff) | **real** (ai0 only, volts fit loopback-verified) | ai.pcapng, loopback-sweep.txt | done |
-| AI timed, finite | CfgSampClkTiming(FINITE) + ReadAnalogF64 | yes | **real** in transport, **not routed via ABI** -> round 1 (2-ch template only) | ai.pcapng (1 kHz/100 Hz/24 kHz) | 1 |
+| AI timed, finite | CfgSampClkTiming(FINITE) + ReadAnalogF64 | yes | **real** (1/2-ch finite, NI poll-flow) | ai.pcapng, ai1ch.pcapng, live-timed-lib.pcapng | 4 done |
 | Read/write layout | fill modes, RelativeTo, OverWrite, auto_start | yes | canned | none needed (shim semantics) | 2 |
 | Attribute layer | Get/Set{Task,Chan,Read,Write,Timing}Attribute | n/a | handful canned | none needed | 2 |
 | Device info | DAQmxGetDev*ProductType/Serial/AIChans/... | n/a | **state** (descriptor-backed facts) | descriptors (enumerate.pcapng, live-probe-output.txt) | 3 done |
 | Error surface | GetErrorString / GetExtendedErrorInfo, NI-style codes | n/a | partial (-5001..-5004) | none needed | 2 |
-| AI timed, 1-channel | CfgSampClkTiming(1 ch) | yes | absent | **no capture** -> needs VM | 4 |
-| AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | absent | **no capture** -> needs VM | 5 |
+| AI timed, 1-channel | CfgSampClkTiming(1 ch) | yes | **real** (ai0/ai1 selector to the wire) | ai1ch.pcapng, round4-abi.log | 4 done |
+| AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | absent | aicont.pcapng (captured) | 5 |
 | DIO write | CreateDOChan + WriteDigitalLines | yes (12 lines) | absent | **no capture** -> needs VM | 6 |
 | DIO read | CreateDIChan + ReadDigitalLines | yes | absent | **no capture** -> needs VM | 6 |
 | Digital start trigger | CfgDigEdgeStartTrig | yes | absent | **no capture** -> needs VM | 7 |
@@ -59,9 +59,24 @@ wire facts).
   AI/AO/DI/DO physical-channel lists (USB-6009 pin facts) from committed
   descriptor evidence (`live-probe-output.txt`, `enumerate.pcapng`). Live
   evidence: `round3-abi.log`.
-- **Rounds 4-9 — need new wire captures** (VM boot + Phase-1 rig): 1-channel
-  timed AI, continuous AI, DIO write/read, digital start trigger, counters,
-  AO waveform / analog triggers / AI ranges.
+- **Round 4 — 1-channel timed AI.** ✅ **done**: 1/2-channel finite timed AI
+  streams through the transport with NI's captured flow — EP2 read posted
+  (async) before the Q1-Q4 block, ~64 ms status-poll loop
+  (`01 13 02 03` / `01 10 02 03`, 10-byte status ACKs accepted), data lands
+  as one burst mid-polling, captured postamble `010b/010c/010c0203/010d`.
+  Root cause of every prior timed failure found and fixed in the same round:
+  P2/P3 were declared 6/16 bytes but 10/22 were written and sent
+  (truncated wire commands; probe-fixed capture), and 1-ch P1 was sent
+  14 B where the capture says 10 B (`ai1ch.pcapng` frames 309/1238).
+  Live evidence: `round4-abi.log` (ai0 at 3 rates, ai1 selector honored
+  ~1.404 V, 2-ch regression, GroupByScanNumber via DAQmxReadAnalogF64
+  fillMode=1, honest -5005 refusals for 3-ch and continuous).
+  Flow evidence: `timed-step-success.pcapng` (standalone probe),
+  `live-timed-lib.pcapng` (library through the full ABI path).
+- **Rounds 5-9**: continuous AI (aicont.pcapng captured, grammar known),
+  DIO write/read (dio.pcapng captured, creation preamble known) — both have
+  capture evidence and are next. Digital start trigger, counters, AO
+  waveform / analog triggers / AI ranges still need new captures (VM).
 
 ## Current live-verified status
 
@@ -70,3 +85,5 @@ wire facts).
 - AI on-demand ai0: loopback-verified volts fit, max deviation 6.4 mV.
 - AI timed 2-ch finite: 1 kS/s x 200 samples verified live; divisor rule
   24 MHz/rate verified at 3 rates.
+- AI timed 1-ch finite (ai0/ai1): round 4 — NI poll-flow transport, 9 live
+  acquisitions clean (`round4-abi.log`).

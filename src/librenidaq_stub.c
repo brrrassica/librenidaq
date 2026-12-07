@@ -72,6 +72,45 @@ static int chan_index(const char *chan)
     return atoi(chan + n);
 }
 
+/* Expand a "DevX/ai0:2" colon range into successive channel entries.
+ * Host-side state tracking only; descending ranges are not supported. */
+static int add_range_token(const char *tok,
+                           char chans[][LR_CHAN_LEN], uint32_t *count)
+{
+    const char *slash = strrchr(tok, '/');
+    const char *seg = slash != NULL ? slash + 1 : tok;
+    const char *colon = strchr(seg, ':');
+    if (colon == NULL) {
+        return 0;  /* not a range */
+    }
+    const char *p = colon;                 /* digits before ':' */
+    while (p > seg && p[-1] >= '0' && p[-1] <= '9') {
+        p--;
+    }
+    if (p == colon) {
+        return 0;
+    }
+    const char *q = colon + 1;             /* digits after ':' to end */
+    while (*q >= '0' && *q <= '9') {
+        q++;
+    }
+    if (*q != '\0') {
+        return 0;
+    }
+    int lo = atoi(p);
+    int hi = atoi(colon + 1);
+    if (lo > hi || hi - lo + 1 > 64) {
+        return 0;
+    }
+    size_t base_len = (size_t)(p - tok);
+    for (int i = lo; i <= hi && *count < LR_MAX_CHANS; i++) {
+        char full[LR_CHAN_LEN];
+        snprintf(full, sizeof(full), "%.*s%d", (int)base_len, tok, i);
+        chan_short_name(full, chans[(*count)++], LR_CHAN_LEN);
+    }
+    return 1;
+}
+
 /* Comma-separated physical channel list -> short-name entries. */
 static void task_add_chan(const char *physical,
                           char chans[][LR_CHAN_LEN], uint32_t *count)
@@ -87,7 +126,9 @@ static void task_add_chan(const char *physical,
         while (*tok == ' ') {
             tok++;
         }
-        chan_short_name(tok, chans[(*count)++], LR_CHAN_LEN);
+        if (!add_range_token(tok, chans, count)) {
+            chan_short_name(tok, chans[(*count)++], LR_CHAN_LEN);
+        }
     }
 }
 
@@ -108,9 +149,14 @@ static double lr_ai_code_to_volts(int16_t code)
     return ((double)code - intercept) / slope;
 }
 
-/* Timed AI runs only against the captured 2-channel finite template. */
+/* Timed AI runs only against the captured finite templates: 1-channel
+ * (ai0 or ai1, ai1ch.pcapng) and 2-channel (ai0:ai1, ai.pcapng). */
 static int lr_timed_template_ok(const lr_task *ts)
 {
+    if (ts->n_ai == 1) {
+        return strcmp(ts->ai_chans[0], "ai0") == 0
+            || strcmp(ts->ai_chans[0], "ai1") == 0;
+    }
     return ts->n_ai == 2
         && strcmp(ts->ai_chans[0], "ai0") == 0
         && strcmp(ts->ai_chans[1], "ai1") == 0;
@@ -1035,7 +1081,7 @@ EXPORT int32_t DAQmxGetErrorString(
     case -5002: msg = "librenidaq: USB-6009 not available (set LIBRENIDAQ_USB=1, check cabling/VMware passthrough)"; break;
     case -5003: msg = "librenidaq: AO transport error (framed write failed)"; break;
     case -5004: msg = "librenidaq: AI transport error (framed read failed)"; break;
-    case -5005: msg = "librenidaq: timed AI needs the captured 2-channel (ai0,ai1) finite template; other channel sets / continuous mode are not captured yet"; break;
+    case -5005: msg = "librenidaq: timed AI limited to captured finite templates (1-ch ai0/ai1, 2-ch ai0:ai1); other channel sets / continuous mode are not captured yet"; break;
     case -5006: msg = "librenidaq: hardware-timed AO waveform not implemented (no capture evidence)"; break;
     default: break;
     }
@@ -1358,32 +1404,39 @@ EXPORT int32_t DAQmxReadAnalogF64(
         }
         if (ts != NULL && ts->n_ai > 0 && ts->timing_set
             && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
-            /* Timed acquisition: only the captured 2-channel (ai0:ai1)
-             * finite template exists (docs/parity.md rounds 4-5); other
-             * channel sets and continuous mode are honest errors. */
+            /* Timed acquisition: captured finite templates are 1-channel
+             * (ai0 or ai1, ai1ch.pcapng) and 2-channel (ai0:ai1, ai.pcapng);
+             * other channel sets and continuous mode are honest errors. */
             if (ts->sample_mode != 10178 || !lr_timed_template_ok(ts)) {
                 return -5005;
             }
+            unsigned n_chan = ts->n_ai;
+            unsigned chan_lo = 0;
+            if (n_chan == 1) {
+                chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+            }
             uint32_t want = samples_per_channel < 0
                 ? (uint32_t)ts->samps_per_chan : (uint32_t)samples_per_channel;
-            if ((size_t)want * 2 > array_size) {
-                want = (uint32_t)(array_size / 2);
+            if ((size_t)want * n_chan > array_size) {
+                want = (uint32_t)(array_size / n_chan);
             }
-            uint16_t *codes = malloc(sizeof(uint16_t) * (size_t)want * 2);
+            uint16_t *codes = malloc(sizeof(uint16_t) * (size_t)want * n_chan);
             if (codes == NULL) {
                 return -5001;
             }
             size_t got = 0;
-            int rc = nidaq_usb6009_ai_timed_raw(dev, (unsigned)ts->rate, want,
-                                                codes, (size_t)want * 2, &got);
-            uint32_t samples = (uint32_t)(got / 2);
+            int rc = nidaq_usb6009_ai_timed_raw(dev, (unsigned)ts->rate,
+                                                n_chan, chan_lo, want,
+                                                codes,
+                                                (size_t)want * n_chan, &got);
+            uint32_t samples = (uint32_t)(got / n_chan);
             for (uint32_t i = 0; i < samples; i++) {
-                for (unsigned c = 0; c < 2; c++) {
-                    double v = lr_ai_code_to_volts((int16_t)codes[i * 2 + c]);
+                for (unsigned c = 0; c < n_chan; c++) {
+                    double v = lr_ai_code_to_volts((int16_t)codes[i * n_chan + c]);
                     if (fill_mode == 0) {  /* GroupByChannel */
                         data[(size_t)c * want + i] = v;
                     } else {               /* GroupByScanNumber */
-                        data[(size_t)i * 2 + c] = v;
+                        data[(size_t)i * n_chan + c] = v;
                     }
                 }
             }
