@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Phase 1 evidence driver: exercises NI-DAQmx over the USB-6009 in marked phases.
+
+Run inside the Windows guest (Python + nidaqmx package, NI-DAQmx installed).
+Each phase prints timestamped BEGIN/END markers; the accompanying tshark capture
+is time-correlated with these markers to attribute wire traffic to API calls.
+
+Phases:
+  enumerate  - device discovery + metadata queries (incl. calibration info)
+  reset      - DAQmxResetDevice (reveals any init/firmware handshake)
+  ao         - bulk-OUT analog output: on-demand writes of known values, then
+               a timed (internal sample clock) write burst
+  ai         - bulk-IN analog input: on-demand reads, then timed acquisitions at
+               several rates and voltage ranges
+  all        - enumerate, reset, ao, ai with gaps for capture slicing
+
+Usage: python daqmx_driver.py <phase>
+"""
+import sys
+import time
+
+import nidaqmx
+import nidaqmx.system
+
+DEV = "Dev1"
+
+
+def ts():
+    t = time.time()
+    return time.strftime("%H:%M:%S", time.localtime(t)) + f".{int(t * 1000) % 1000:03d}"
+
+
+def log(msg):
+    print(f"[{ts()}] {msg}", flush=True)
+
+
+def safe(desc, fn):
+    try:
+        val = fn()
+        log(f"OK   {desc} = {val!r}")
+        return val
+    except Exception as e:  # noqa: BLE001 - log every failure honestly
+        log(f"ERR  {desc}: {type(e).__name__}: {e}")
+        return None
+
+
+def phase_enumerate():
+    log("PHASE enumerate BEGIN")
+    sysd = nidaqmx.system.System.local()
+    log(f"system.devices={[d.name for d in sysd.devices]}")
+    d = sysd.devices.get(DEV) if any(x.name == DEV for x in sysd.devices) else None
+    if d is None:
+        log(f"NO DEVICE {DEV} - enumeration only")
+        log("PHASE enumerate END")
+        return
+    # Metadata that may touch the device / reflect EEPROM contents.
+    safe("product_type", lambda: d.product_type)
+    safe("product_num", lambda: d.product_num)
+    safe("serial_num", lambda: d.dev_serial_num)
+    safe("ai_chans", lambda: list(d.ai_physical_chans))
+    safe("ao_chans", lambda: list(d.ao_physical_chans))
+    safe("ai_min_rng", lambda: d.ai_voltage_rngs)
+    safe("ao_min_rng", lambda: d.ao_voltage_rngs)
+    safe("cal_acc_gain", lambda: d.cal_acc_gain)
+    safe("cal_acc_offset", lambda: d.cal_acc_offset)
+    safe("cal_exp_date", lambda: d.cal_exp_date)
+    safe("cal_last_date", lambda: d.cal_last_date)
+    safe("cal_last_temp", lambda: d.cal_last_temp)
+    safe("cal_dev_temp", lambda: d.cal_dev_temp)
+    safe("usb_pid", lambda: getattr(d, "usb_pid", None))
+    log("PHASE enumerate END")
+
+
+def phase_reset():
+    log("PHASE reset BEGIN")
+    with nidaqmx.system.device.Device(DEV) as d:
+        safe("reset_device", lambda: d.reset_device())
+    # Re-open after reset: reveals post-reset handshake.
+    time.sleep(2)
+    with nidaqmx.Task() as t:
+        safe("post-reset task.close", lambda: t.close())
+    log("PHASE reset END")
+
+
+def phase_ao():
+    log("PHASE ao BEGIN")
+    # 1) On-demand DC writes of known values (clean per-write command frames).
+    with nidaqmx.Task() as t:
+        safe("add_ao ao0", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0"))
+        for v in (0.0, 2.5, 5.0, -5.0, 0.0):
+            safe(f"write_ondemand {v}", lambda v=v: t.write(v))
+            time.sleep(0.2)
+    # 2) Both channels.
+    with nidaqmx.Task() as t:
+        safe("add_ao ao0:1", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0:1"))
+        safe("write_ondemand both [1.0,-1.0]", lambda: t.write([1.0, -1.0]))
+        time.sleep(0.2)
+    # 3) Timed AO from internal sample clock: config + start + streaming writes.
+    try:
+        with nidaqmx.Task() as t:
+            t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0")
+            t.timing.cfg_samp_clk_timing(1000.0, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=100)
+            safe("ao timed write 100 samples", lambda: t.write([0.0] * 100, auto_start=True))
+            time.sleep(0.5)
+            t.wait_until_done()
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  ao timed: {type(e).__name__}: {e}")
+    log("PHASE ao END")
+
+
+def phase_ai():
+    log("PHASE ai BEGIN")
+    # 1) On-demand single reads.
+    with nidaqmx.Task() as t:
+        safe("add_ai ai0", lambda: t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai0", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-10, max_val=10))
+        for _ in range(5):
+            safe("read_ondemand ai0", lambda: t.read())
+            time.sleep(0.2)
+    # 2) Timed acquisition, several rates and ranges (range programming on wire).
+    for rate, rng, n in ((1000.0, 10.0, 1000), (1000.0, 1.0, 1000), (100.0, 10.0, 200), (50000.0, 10.0, 5000)):
+        try:
+            with nidaqmx.Task() as t:
+                t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai0:1", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-rng, max_val=rng)
+                t.timing.cfg_samp_clk_timing(rate, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=n)
+                data = safe(f"ai timed read rate={rate} rng={rng} n={n}", lambda: t.read(number_of_samples_per_channel=n))
+                log(f"ai data len={len(data[0]) if data else 0}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  ai timed rate={rate}: {type(e).__name__}: {e}")
+    log("PHASE ai END")
+
+
+PHASES = {
+    "enumerate": phase_enumerate,
+    "reset": phase_reset,
+    "ao": phase_ao,
+    "ai": phase_ai,
+}
+
+
+def main():
+    which = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if which == "all":
+        for name, fn in PHASES.items():
+            fn()
+            time.sleep(2)
+        return
+    PHASES[which]()
+
+
+if __name__ == "__main__":
+    main()
