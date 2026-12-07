@@ -47,10 +47,12 @@ wire facts).
   `WaitUntilTaskDone`/`TaskControl`/`ClearTask` real; `WriteAnalogF64` honors
   the task's AO physical channel and fill mode; scalar read/write real.
   Live evidence: `round1-abi.log` (timed 2ch x200 -> volts; 1ch honest -5005).
-- **Round 2 — attribute layer + honest errors.** Real getters/setters for
-  Read/Write/Timing/Task/Chan attributes backed by the round-1 state;
-  auto_start, fill-mode and RelativeTo/OverWrite semantics; librenidaq error
-  codes documented and surfaced through `DAQmxGetErrorString`.
+- **Round 2 — attribute layer + honest errors.** ✅ **done**:
+  `Get/Set/ResetTimingAttribute` (samp clk rate/mode/timebase rate, backed by
+  task state), `Get/Set/ResetReadAttribute` (RelativeTo, Overwrite, AutoStart),
+  `Get/Set/ResetWriteAttribute` (RelativeTo), real channel count + per-channel
+  type + comma-flattened channel names from task state. Live evidence:
+  `round2-abi.log`.
 - **Round 3 — device info.** `DAQmxGetDev*` queries answered from USB
   descriptors + committed enumerate capture (product type, serial, channel
   counts); device names from the real handle registry.

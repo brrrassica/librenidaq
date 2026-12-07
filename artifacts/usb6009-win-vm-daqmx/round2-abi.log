@@ -1,0 +1,11 @@
+[ok] timing.samp_clk_rate round-trip: 2000.0 (expect 2000.0)
+[ok] timing.samp_quant_samp_mode: <AcquisitionType.FINITE: 10178> (expect <AcquisitionType.FINITE: 10178>)
+[ok] task number of channels: 2 (expect 2)
+[ok] read.relative_to default: <ReadRelativeTo.MOST_RECENT_SAMPLE: 10428> (expect <ReadRelativeTo.MOST_RECENT_SAMPLE: 10428>)
+[ok] read.relative_to set/get: <ReadRelativeTo.FIRST_SAMPLE: 10424> (expect <ReadRelativeTo.FIRST_SAMPLE: 10424>)
+[ok] read.overwrite set/get: <OverwriteMode.OVERWRITE_UNREAD_SAMPLES: 10252> (expect <OverwriteMode.OVERWRITE_UNREAD_SAMPLES: 10252>)
+[ok] timed 2ch read shape: (2, 50) (expect (2, 50))
+[ok] write.relative_to set/get: <WriteRelativeTo.FIRST_SAMPLE: 10424> (expect <WriteRelativeTo.FIRST_SAMPLE: 10424>)
+[ok] AO write honors task chan + auto_start: 3 (expect 3)
+[ok] chan type per channel: 'ANALOG_INPUT' (expect 'ANALOG_INPUT')
+FAILURES: 0

@@ -33,6 +33,10 @@ typedef struct {
     int32_t active_edge;
     int32_t sample_mode;        /* 10178 finite, 10123 continuous */
     uint64_t samps_per_chan;
+    int32_t read_relative_to;   /* default 10428 MOST_RECENT_SAMPLE */
+    int32_t read_overwrite;     /* default 10252 OVERWRITE_UNREAD_SAMPLES */
+    int32_t read_auto_start;
+    int32_t write_relative_to;  /* default 10428 */
 } lr_task;
 
 static lr_task lr_tasks[LR_MAX_TASKS];
@@ -740,6 +744,10 @@ EXPORT int32_t DAQmxCreateTask(const char *name, void **task)
         if (!lr_tasks[i].used) {
             memset(&lr_tasks[i], 0, sizeof(lr_tasks[i]));
             lr_tasks[i].used = 1;
+            lr_tasks[i].read_relative_to = 10428;  /* MOST_RECENT_SAMPLE */
+            lr_tasks[i].read_overwrite = 10252;    /* OVERWRITE_UNREAD */
+            lr_tasks[i].read_auto_start = 0;
+            lr_tasks[i].write_relative_to = 10428;
             *task = (void *)(LR_TASK_BASE + (unsigned)i);
             return 0;
         }
@@ -915,11 +923,29 @@ EXPORT int32_t DAQmxGetChanAttribute(
     if (value == NULL) {
         return default_rc();
     }
+    /* Per-channel type from task state; falls back to the last created
+     * channel for tasks we do not know. */
+    int32_t type = last_created_chan_type;
+    lr_task *ts = task_lookup(task);
+    char shortname[LR_CHAN_LEN];
+    if (ts != NULL && channel != NULL) {
+        chan_short_name(channel, shortname, sizeof(shortname));
+        for (uint32_t i = 0; i < ts->n_ai; i++) {
+            if (strcmp(ts->ai_chans[i], shortname) == 0) {
+                type = 10100;
+            }
+        }
+        for (uint32_t i = 0; i < ts->n_ao; i++) {
+            if (strcmp(ts->ao_chans[i], shortname) == 0) {
+                type = 10102;
+            }
+        }
+    }
     if (attribute == 0x187F) {  /* channel type */
-        *(int32_t *)value = last_created_chan_type;
+        *(int32_t *)value = type;
         return 0;
     }
-    if (attribute == 0x695 && last_created_chan_type == 10100) {  /* AI measurement type */
+    if (attribute == 0x695 && type == 10100) {  /* AI measurement type */
         *(int32_t *)value = 10322;  /* UsageTypeAI.VOLTAGE */
         return 0;
     }
@@ -1036,7 +1062,20 @@ EXPORT int32_t DAQmxGetReadAttribute(
         }
         return write_string_attribute((char *)value, buffer_size, last_created_chan);
     }
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    switch (attribute) {
+    case 0x1211:  /* Read.Overwrite */
+        *(int32_t *)value = ts ? ts->read_overwrite : 10252;
+        return 0;
+    case 0x190A:  /* Read.RelativeTo */
+        *(int32_t *)value = ts ? ts->read_relative_to : 10428;
+        return 0;
+    case 0x1826:  /* Read.AutoStart */
+        *(int32_t *)value = ts ? ts->read_auto_start : 0;
+        return 0;
+    default:
+        return default_rc();
+    }
 }
 EXPORT int32_t DAQmxGetScaleAttribute(void)
 {
@@ -1087,17 +1126,53 @@ EXPORT int32_t DAQmxGetTaskAttribute(
     }
     switch (attribute) {
     case 0x1276:  /* task name */
-    case 0x1273:  /* channel names */
     case 0x230E: {  /* device names */
         int buffer_size;
         va_list args;
-        const char *text = attribute == 0x1276 ? "librenidaq-task" : attribute == 0x230E ? "Dev1" : last_created_chan;
+        const char *text = attribute == 0x1276 ? "librenidaq-task" : "Dev1";
         va_start(args, value);
         buffer_size = va_arg(args, int);
         va_end(args);
         return write_string_attribute((char *)value, buffer_size, text);
     }
-    case 0x2181:  /* number of channels */
+    case 0x1273: {  /* channel names: real comma-flattened list */
+        int buffer_size;
+        va_list args;
+        char joined[LR_MAX_CHANS * LR_CHAN_LEN];
+        lr_task *ts = task_lookup(task);
+        if (ts != NULL && (ts->n_ai + ts->n_ao) > 0) {
+            joined[0] = '\0';
+            for (uint32_t i = 0; i < ts->n_ai; i++) {
+                if (joined[0] != '\0') {
+                    strncat(joined, ",", sizeof(joined) - strlen(joined) - 1);
+                }
+                strncat(joined, "Dev1/", sizeof(joined) - strlen(joined) - 1);
+                strncat(joined, ts->ai_chans[i],
+                        sizeof(joined) - strlen(joined) - 1);
+            }
+            for (uint32_t i = 0; i < ts->n_ao; i++) {
+                if (joined[0] != '\0') {
+                    strncat(joined, ",", sizeof(joined) - strlen(joined) - 1);
+                }
+                strncat(joined, "Dev1/", sizeof(joined) - strlen(joined) - 1);
+                strncat(joined, ts->ao_chans[i],
+                        sizeof(joined) - strlen(joined) - 1);
+            }
+            va_start(args, value);
+            buffer_size = va_arg(args, int);
+            va_end(args);
+            return write_string_attribute((char *)value, buffer_size, joined);
+        }
+        va_start(args, value);
+        buffer_size = va_arg(args, int);
+        va_end(args);
+        return write_string_attribute((char *)value, buffer_size, last_created_chan);
+    }
+    case 0x2181: {  /* number of channels: real count from task state */
+        lr_task *ts = task_lookup(task);
+        *(uint32_t *)value = ts ? (ts->n_ai + ts->n_ao) : 1;
+        return 0;
+    }
     case 0x29BA:  /* number of devices */
         *(uint32_t *)value = 1;
         return 0;
@@ -1105,10 +1180,27 @@ EXPORT int32_t DAQmxGetTaskAttribute(
         return default_rc();
     }
 }
-EXPORT int32_t DAQmxGetTimingAttribute(void)
+EXPORT int32_t DAQmxGetTimingAttribute(
+    void *task, int32_t attribute, void *value)
 {
-    log_call("DAQmxGetTimingAttribute");
-    return default_rc();
+    log_call_attr("DAQmxGetTimingAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || value == NULL || !ts->timing_set) {
+        return default_rc();
+    }
+    switch (attribute) {
+    case 0x1344:  /* Timing.SampClk.Rate */
+        *(double *)value = ts->rate;
+        return 0;
+    case 0x1300:  /* Timing.SampQuant.SampMode */
+        *(int32_t *)value = ts->sample_mode;
+        return 0;
+    case 0x1303:  /* Timing.SampClk.Timebase.Rate: device timebase */
+        *(double *)value = 24000000.0;  /* observed divisor timebase */
+        return 0;
+    default:
+        return default_rc();
+    }
 }
 EXPORT int32_t DAQmxGetTimingAttributeEx(void)
 {
@@ -1125,9 +1217,18 @@ EXPORT int32_t DAQmxGetWatchdogAttribute(void)
     log_call("DAQmxGetWatchdogAttribute");
     return default_rc();
 }
-EXPORT int32_t DAQmxGetWriteAttribute(void)
+EXPORT int32_t DAQmxGetWriteAttribute(
+    void *task, int32_t attribute, void *value)
 {
-    log_call("DAQmxGetWriteAttribute");
+    log_call_attr("DAQmxGetWriteAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (value == NULL) {
+        return default_rc();
+    }
+    if (attribute == 0x190C) {  /* Write.RelativeTo */
+        *(int32_t *)value = ts ? ts->write_relative_to : 10428;
+        return 0;
+    }
     return default_rc();
 }
 EXPORT int32_t DAQmxInternalGetLastCreatedChan(
@@ -1502,14 +1603,40 @@ EXPORT int32_t DAQmxResetPhysicalChanDigPortLogicFamily(void)
     log_call("DAQmxResetPhysicalChanDigPortLogicFamily");
     return default_rc();
 }
-EXPORT int32_t DAQmxResetReadAttribute(void)
+EXPORT int32_t DAQmxResetReadAttribute(
+    void *task, int32_t attribute)
 {
-    log_call("DAQmxResetReadAttribute");
-    return default_rc();
+    log_call_attr("DAQmxResetReadAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    switch (attribute) {
+    case 0x1211:
+        ts->read_overwrite = 10252;
+        return 0;
+    case 0x190A:
+        ts->read_relative_to = 10428;
+        return 0;
+    case 0x1826:
+        ts->read_auto_start = 0;
+        return 0;
+    default:
+        return default_rc();
+    }
 }
-EXPORT int32_t DAQmxResetTimingAttribute(void)
+EXPORT int32_t DAQmxResetTimingAttribute(
+    void *task, int32_t attribute)
 {
-    log_call("DAQmxResetTimingAttribute");
+    log_call_attr("DAQmxResetTimingAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    if (attribute == 0x1344 || attribute == 0x1300) {
+        ts->timing_set = 0;
+        return 0;
+    }
     return default_rc();
 }
 EXPORT int32_t DAQmxResetTimingAttributeEx(void)
@@ -1527,9 +1654,18 @@ EXPORT int32_t DAQmxResetWatchdogAttribute(void)
     log_call("DAQmxResetWatchdogAttribute");
     return default_rc();
 }
-EXPORT int32_t DAQmxResetWriteAttribute(void)
+EXPORT int32_t DAQmxResetWriteAttribute(
+    void *task, int32_t attribute)
 {
-    log_call("DAQmxResetWriteAttribute");
+    log_call_attr("DAQmxResetWriteAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    if (attribute == 0x190C) {
+        ts->write_relative_to = 10428;
+        return 0;
+    }
     return default_rc();
 }
 EXPORT int32_t DAQmxRestoreLastExtCalConst(void)
@@ -1627,10 +1763,33 @@ EXPORT int32_t DAQmxSetPhysicalChanDigPortLogicFamily(void)
     log_call("DAQmxSetPhysicalChanDigPortLogicFamily");
     return default_rc();
 }
-EXPORT int32_t DAQmxSetReadAttribute(void)
+EXPORT int32_t DAQmxSetReadAttribute(
+    void *task, int32_t attribute, ...)
 {
-    log_call("DAQmxSetReadAttribute");
-    return default_rc();
+    log_call_attr("DAQmxSetReadAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    va_list args;
+    va_start(args, attribute);
+    switch (attribute) {
+    case 0x1211:  /* Read.Overwrite */
+        ts->read_overwrite = va_arg(args, int32_t);
+        va_end(args);
+        return 0;
+    case 0x190A:  /* Read.RelativeTo */
+        ts->read_relative_to = va_arg(args, int32_t);
+        va_end(args);
+        return 0;
+    case 0x1826:  /* Read.AutoStart */
+        ts->read_auto_start = va_arg(args, int32_t);
+        va_end(args);
+        return 0;
+    default:
+        va_end(args);
+        return default_rc();
+    }
 }
 EXPORT int32_t DAQmxSetRuntimeEnvironment(
     const char *env, const char *version, const char *location, const char *extra)
@@ -1647,10 +1806,29 @@ EXPORT int32_t DAQmxSetScaleAttribute(void)
     log_call("DAQmxSetScaleAttribute");
     return default_rc();
 }
-EXPORT int32_t DAQmxSetTimingAttribute(void)
+EXPORT int32_t DAQmxSetTimingAttribute(
+    void *task, int32_t attribute, ...)
 {
-    log_call("DAQmxSetTimingAttribute");
-    return default_rc();
+    log_call_attr("DAQmxSetTimingAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    va_list args;
+    va_start(args, attribute);
+    switch (attribute) {
+    case 0x1344:  /* Timing.SampClk.Rate */
+        ts->rate = va_arg(args, double);
+        va_end(args);
+        return 0;
+    case 0x1300:  /* Timing.SampQuant.SampMode */
+        ts->sample_mode = va_arg(args, int32_t);
+        va_end(args);
+        return 0;
+    default:
+        va_end(args);
+        return default_rc();
+    }
 }
 EXPORT int32_t DAQmxSetTimingAttributeEx(void)
 {
@@ -1667,9 +1845,22 @@ EXPORT int32_t DAQmxSetWatchdogAttribute(void)
     log_call("DAQmxSetWatchdogAttribute");
     return default_rc();
 }
-EXPORT int32_t DAQmxSetWriteAttribute(void)
+EXPORT int32_t DAQmxSetWriteAttribute(
+    void *task, int32_t attribute, ...)
 {
-    log_call("DAQmxSetWriteAttribute");
+    log_call_attr("DAQmxSetWriteAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return default_rc();
+    }
+    va_list args;
+    va_start(args, attribute);
+    if (attribute == 0x190C) {  /* Write.RelativeTo */
+        ts->write_relative_to = va_arg(args, int32_t);
+        va_end(args);
+        return 0;
+    }
+    va_end(args);
     return default_rc();
 }
 EXPORT int32_t DAQmxStartNewFile(void)
