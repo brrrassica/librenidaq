@@ -26,8 +26,8 @@ wire facts).
 | Error surface | GetErrorString / GetExtendedErrorInfo, NI-style codes | n/a | partial (-5001..-5004) | none needed | 2 |
 | AI timed, 1-channel | CfgSampClkTiming(1 ch) | yes | **real** (ai0/ai1 selector to the wire) | ai1ch.pcapng, round4-abi.log | 4 done |
 | AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | **real** (800-B chunks, FIFO credit, captured teardown) | aicont.pcapng, cont-run.pcapng, round5-abi.log | 5 done |
-| DIO write | CreateDOChan + WriteDigitalLines | yes (12 lines) | absent | **no capture** -> needs VM | 6 |
-| DIO read | CreateDIChan + ReadDigitalLines | yes | absent | **no capture** -> needs VM | 6 |
+| DIO write | CreateDOChan + WriteDigitalU32/Lines | yes (12 lines) | **real** (port writes + start preamble + -200846 refusal) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
+| DIO read | CreateDIChan + ReadDigitalU32/Lines | yes | **real** (port reads, host-side line masking, dir changes) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
 | Digital start trigger | CfgDigEdgeStartTrig | yes | absent | **no capture** -> needs VM | 7 |
 | Counters | CreateCI*/CO*, Read/WriteCtr* | yes (2 x 32-bit) | absent | **no capture** -> needs VM | 8 |
 | AO waveform (timed) | CfgSampClkTiming on AO task | yes (150 S/s max) | absent | **no capture** -> needs VM | 9 |
@@ -85,8 +85,22 @@ wire facts).
   (3x1000 successive reads stable at ~+0.017 V, ai1 ~1.404 V selector
   honored, 2-ch regression, read() auto-start, 3-ch refused -5005),
   `cont-run.pcapng` (usbmon of the live run).
-- **Rounds 6-9**: DIO write/read (dio.pcapng captured, creation preamble
-  known) is next. Digital start trigger, counters, AO waveform / analog
+- **Round 6 — DIO port write/read.** ✅ **done**: the captured DIO grammar
+  (dio.pcapng) implemented end-to-end: port read 01 0e 02 10 -> 10-B
+  extended ACK (value at byte 8), port write 01 0f 02 10 ... 03 <V8> 00 00
+  -> 6-B ACK, direction 01 12 02 10 ... <M8> ...; DO task start = read,
+  write the read value back, set DO lines output; a write to a started
+  task is preceded by a port read; DI task start switches its lines to
+  input (ff -> f0) and sends nothing when direction would not change;
+  line masking of read values is host-side. Shim: CreateDIChan/CreateDOChan
+  (CHAN_FOR_ALL_LINES grouping), WriteDigitalU32/ScalarU32/Lines with the
+  NI on-demand refusal (-200846), ReadDigitalU32/ScalarU32/Lines, plus a
+  fix to channel range expansion (16-B name truncation). Live evidence:
+  `round6-abi.log` (5/5: writes 0x0f/0x00/0xaa, DI line0:3 = 15 both before
+  and after driving 0x00 — direction switching proven, DI line0 = True,
+  stopped-task write refused -200846), `dio-run.pcapng` (usbmon of the
+  live run; first 11 exchanges byte-identical to the NI capture).
+- **Rounds 7-9**: digital start trigger, counters, AO waveform / analog
   triggers / AI ranges still need new captures (VM).
 
 ## Current live-verified status
@@ -100,3 +114,7 @@ wire facts).
   acquisitions clean (`round4-abi.log`).
 - AI timed continuous: round 5 — 800-B chunk streaming with FIFO credits,
   persistent sessions, captured teardown (`round5-abi.log`).
+- DIO port write/read: round 6 — byte-identical wire flow to the NI capture
+  (start preamble read/write-back/direction, pre-read before subsequent
+  writes, DI direction switch, host-side line masking); no loopback, so
+  checks cover direction switching + floating-high inputs (`round6-abi.log`).
