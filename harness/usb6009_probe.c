@@ -50,43 +50,60 @@ int main(void)
                                   0x0300 /* STRING, index 0 */, 0, buf, sizeof(buf), 1000);
     printf("control GET_DESCRIPTOR string0 rc=%d%s\n", n, n > 0 ? " (ok)" : " (failed)");
 
-    /* Probe bulk IN on EP1: honest, no protocol -> expect timeout/empty. */
-    unsigned char bulk[64];
-    int xferred = 0;
-    int br = nidaq_usb6009_bulk(dev, NIDAQ_USB6009_EP1_IN, bulk, (int)sizeof(bulk), &xferred, 200);
-    printf("bulk IN EP1_IN probe rc=%d transferred=%d (no NI protocol; timeout expected)\n", br, xferred);
+    /* NOTE: no stray EP1 IN read before timed AI. An EP1 IN read issued with
+     * nothing pending preceded every failing timed attempt on 2026-12-07
+     * (rc=-6 in the config chain); timed as the very first EP1 traffic
+     * streams correctly (step-probe evidence, 2026-12-07). */
 
     /* Phase 2: framed-command layer derived from artifacts/usb6009-win-vm-daqmx. */
     printf("-- framed protocol probes (templates from committed captures) --\n");
-    uint16_t code = 0;
-    int rc2 = nidaq_usb6009_ao_write(dev, 0, 0.0, &code);
-    printf("ao_write ao0 0.0V rc=%d raw_code=0x%04x\n", rc2, code);
-    if (rc2 == 0) {
+    int rc2;
+    /* Round-1 style: timed acquisition as the FIRST device traffic.
+     * (AO writes / on-demand reads below run only if timed failed, so each
+     * session tests exactly one ordering.) */
+    {
+        uint16_t stream[400];
+        size_t got = 0;
+        rc2 = nidaq_usb6009_ai_timed_raw(dev, 1000, 2, 0, 200, stream, 400, &got);
+        printf("ai_timed FIRST 1kS/s 2ch n=200 rc=%d got=%zu first=%04x %04x %04x %04x\n",
+               rc2, got,
+               got > 0 ? stream[0] : 0, got > 1 ? stream[1] : 0,
+               got > 2 ? stream[2] : 0, got > 3 ? stream[3] : 0);
+        if (rc2 == 0) {
+            /* Timed works: continue with the 1-channel variant (round 4). */
+            uint16_t stream1[200];
+            size_t got1 = 0;
+            int rc3 = nidaq_usb6009_ai_timed_raw(dev, 1000, 1, 0, 200, stream1,
+                                                 200, &got1);
+            printf("ai_timed 1kS/s 1ch ai0 n=200 rc=%d got=%zu first=%04x %04x %04x %04x\n",
+                   rc3, got1,
+                   got1 > 0 ? stream1[0] : 0, got1 > 1 ? stream1[1] : 0,
+                   got1 > 2 ? stream1[2] : 0, got1 > 3 ? stream1[3] : 0);
+            nidaq_usb6009_close(dev);
+            printf("OK closed.\n");
+            return 0;
+        }
+        fflush(stdout);
+    }
+
+    uint16_t aocode = 0;
+    int rc2b = nidaq_usb6009_ao_write(dev, 0, 0.0, &aocode);
+    printf("ao_write ao0 0.0V rc=%d raw_code=0x%04x\n", rc2b, aocode);
+    if (rc2b == 0) {
         uint16_t c2 = 0;
         nidaq_usb6009_ao_write(dev, 0, 2.5, &c2);
         printf("ao_write ao0 2.5V raw_code=0x%04x\n", c2);
         nidaq_usb6009_ao_write(dev, 0, 0.0, NULL);
     }
     uint16_t adc = 0;
-    rc2 = nidaq_usb6009_ai_on_demand_raw(dev, &adc);
-    printf("ai_on_demand_raw rc=%d code=0x%04x\n", rc2, adc);
-    if (rc2 == 0) {
+    rc2b = nidaq_usb6009_ai_on_demand_raw(dev, &adc);
+    printf("ai_on_demand_raw rc=%d code=0x%04x\n", rc2b, adc);
+    if (rc2b == 0) {
         double volts = 0;
         if (nidaq_usb6009_ai_on_demand_volts(dev, &volts) == 0) {
             printf("ai_on_demand_volts rc=0 %.4f V (empirical loopback fit)\n",
                    volts);
         }
-    }
-    if (rc2 == 0) {
-        uint16_t stream[400];
-        size_t got = 0;
-        /* 10 MHz/10000 = 1 kS/s... actually divisor = 24 MHz/rate -> rate 1000,
-         * 200 samples x 2 ch (captured timed template). */
-        rc2 = nidaq_usb6009_ai_timed_raw(dev, 1000, 200, stream, 400, &got);
-        printf("ai_timed 1kS/s 2ch n=200 rc=%d got=%zu first=%04x %04x %04x %04x\n",
-               rc2, got,
-               got > 0 ? stream[0] : 0, got > 1 ? stream[1] : 0,
-               got > 2 ? stream[2] : 0, got > 3 ? stream[3] : 0);
     }
 
     nidaq_usb6009_close(dev);

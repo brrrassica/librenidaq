@@ -147,11 +147,90 @@ def phase_ai():
     log("PHASE ai END")
 
 
+def phase_ai1ch():
+    """1-channel timed AI: diff against the 2-channel ai.pcapng isolates the
+    channel-count/config words (parity round 4)."""
+    log("PHASE ai1ch BEGIN")
+    for rate, n in ((1000.0, 1000), (10000.0, 5000), (100.0, 200)):
+        try:
+            with nidaqmx.Task() as t:
+                t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai0", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-10, max_val=10)
+                t.timing.cfg_samp_clk_timing(rate, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=n)
+                data = safe(f"ai 1ch timed read rate={rate} n={n}", lambda: t.read(number_of_samples_per_channel=n))
+                if data:
+                    log(f"ai 1ch data n={len(data)} first5={data[:5]}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  ai 1ch timed rate={rate}: {type(e).__name__}: {e}")
+    # Also ai1-only (is channel index programmed on the wire?)
+    try:
+        with nidaqmx.Task() as t:
+            t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai1", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-10, max_val=10)
+            t.timing.cfg_samp_clk_timing(1000.0, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=500)
+            data = safe("ai 1ch timed read ai1 n=500", lambda: t.read(number_of_samples_per_channel=500))
+            if data:
+                log(f"ai1 data n={len(data)} first5={data[:5]}")
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  ai1 timed: {type(e).__name__}: {e}")
+    log("PHASE ai1ch END")
+
+
+def phase_aicont():
+    """Continuous AI: cfg CONTINUOUS, chunked reads, stop (parity round 5)."""
+    log("PHASE aicont BEGIN")
+    try:
+        with nidaqmx.Task() as t:
+            t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai0:1", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-10, max_val=10)
+            t.timing.cfg_samp_clk_timing(1000.0, sample_mode=nidaqmx.constants.AcquisitionType.CONTINUOUS, samps_per_chan=1000)
+            safe("start continuous", lambda: t.start())
+            for i in range(5):
+                data = safe(f"cont read chunk {i}", lambda: t.read(number_of_samples_per_channel=200, timeout=2.0))
+                if data:
+                    flat = [v for ch in data for v in ch]
+                    log(f"cont chunk {i}: n={len(flat)} first3={flat[:3]}")
+                time.sleep(0.1)
+            safe("stop continuous", lambda: t.stop())
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  aicont: {type(e).__name__}: {e}")
+    time.sleep(0.5)
+    log("PHASE aicont END")
+
+
+def phase_dio():
+    """DIO write + read wire traffic (parity round 6)."""
+    log("PHASE dio BEGIN")
+    # 1) Line writes: set port0/line0..3 high then low.
+    with nidaqmx.Task() as t:
+        safe("add_do port0/line0:3", lambda: t.do_channels.add_do_chan(f"{DEV}/port0/line0:3"))
+        for pat in ([True, True, True, True], [False, False, False, False], [True, False, True, False]):
+            safe(f"write_do {pat}", lambda pat=pat: t.write(pat))
+            time.sleep(0.2)
+    # 2) Port write.
+    with nidaqmx.Task() as t:
+        safe("add_do port0", lambda: t.do_channels.add_do_chan(f"{DEV}/port0"))
+        for v in (0x0F, 0x00, 0xAA):
+            safe(f"write_do port0 {v:#x}", lambda v=v: t.write(v))
+            time.sleep(0.2)
+    # 3) DI read (software-timed, single sample).
+    with nidaqmx.Task() as t:
+        safe("add_di port0/line0:3", lambda: t.di_channels.add_di_chan(f"{DEV}/port0/line0:3"))
+        safe("read_di", lambda: t.read())
+        time.sleep(0.2)
+    # 4) On-demand DI single line read.
+    with nidaqmx.Task() as t:
+        safe("add_di port0/line0", lambda: t.di_channels.add_di_chan(f"{DEV}/port0/line0"))
+        safe("read_di line0", lambda: t.read())
+    log("PHASE dio END")
+
+
 PHASES = {
     "enumerate": phase_enumerate,
     "reset": phase_reset,
     "ao": phase_ao,
     "ai": phase_ai,
+    "ai1ch": phase_ai1ch,
+    "aicont": phase_aicont,
+    "dio": phase_dio,
 }
 
 

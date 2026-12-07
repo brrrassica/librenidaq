@@ -109,10 +109,14 @@ int nidaq_usb6009_ai_on_demand_volts(nidaq_usb6009 *dev, double *volts);
 /* AI timed acquisition: configure the sample clock (divisor = 24 MHz/rate,
  * 3-point verified: 24 kHz->1000, 1 kHz->24000, 100 Hz->240000), start,
  * stream raw 16-bit BE codes from EP2 IN (interleaved channels), stop.
- * Currently only the captured 2-channel (ai0:1) template is implemented.
+ * Captured templates: 2-channel finite (ai0:ai1, ai.pcapng) and 1-channel
+ * finite (ai0 or ai1, ai1ch.pcapng). The low channel index is programmed in
+ * the 01 0f 02 02 preamble only; all other config words are channel-
+ * independent (verified by differential comparison across the captures).
  * max_codes is the buffer capacity in codes; *got receives the number of
  * codes read. */
 int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
+                               unsigned n_chan, unsigned chan_lo,
                                unsigned n_samples, uint16_t *codes,
                                size_t max_codes, size_t *got);
 

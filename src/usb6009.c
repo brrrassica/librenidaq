@@ -47,12 +47,18 @@ int nidaq_usb6009_open(nidaq_usb6009 **out)
     }
 
     rc = libusb_claim_interface(dev->handle, NIDAQ_USB6009_IFACE);
-    if (rc == 0) {
-        dev->claimed = 1;
-    } else {
-        /* Read-only operations (descriptors) still work without the claim. */
-        dev->claimed = 0;
+    if (rc != 0) {
+        /* Hard-fail: issuing bulk traffic against an interface claimed by
+         * another host (e.g. VMware passthrough) races the other driver on
+         * the wire and can leave the device wedged (observed 2026-12-07:
+         * timed config issued while vmware-vmx held the claim stopped the
+         * device enumerating). Report unavailability instead. */
+        libusb_close(dev->handle);
+        libusb_exit(dev->ctx);
+        free(dev);
+        return rc == LIBUSB_ERROR_BUSY ? -103 : rc;
     }
+    dev->claimed = 1;
 
     /* Empirically (loopback experiments 2026-12-07): an AO on-demand write
      * issued immediately after interface claim is ignored by the device
@@ -126,6 +132,9 @@ int nidaq_usb6009_bulk(nidaq_usb6009 *dev, unsigned char endpoint, unsigned char
 {
     if (dev == NULL || dev->handle == NULL || data == NULL) {
         return -1;
+    }
+    if (!dev->claimed) {
+        return -103;  /* no exclusive interface claim: never touch the wire */
     }
     int xferred = 0;
     int rc = libusb_bulk_transfer(dev->handle, endpoint, data, length, &xferred, timeout_ms);
@@ -230,6 +239,31 @@ int nidaq_usb6009_cmd(nidaq_usb6009 *dev, const uint8_t *payload, size_t len)
         return n;
     }
     if ((size_t)n != sizeof(ACK_PAYLOAD) ||
+        memcmp(ack, ACK_PAYLOAD, sizeof(ACK_PAYLOAD)) != 0) {
+        return -5;  /* unexpected ACK */
+    }
+    return 0;
+}
+
+/* Command whose ACK may carry the 4-byte trailing status word: the capture
+ * shows the acquisition status poll (01 13 02 03) answering with the 10-byte
+ * frame 01 00 00 00 00 02 00 00 00 00 (ai.pcapng, ai1ch.pcapng poll loop).
+ * Accepts either the plain 6-byte ACK or the 6-byte ACK + status. */
+static int cmd_status_ack(nidaq_usb6009 *dev, const uint8_t *payload, size_t len)
+{
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    int rc = send_framed(dev, payload, len);
+    if (rc != 0) {
+        return rc;
+    }
+    uint8_t ack[EP1_MAX_PACKET];
+    int n = recv_framed(dev, ack, sizeof(ack));
+    if (n < 0) {
+        return n;
+    }
+    if ((size_t)n < sizeof(ACK_PAYLOAD) ||
         memcmp(ack, ACK_PAYLOAD, sizeof(ACK_PAYLOAD)) != 0) {
         return -5;  /* unexpected ACK */
     }
@@ -369,32 +403,86 @@ int nidaq_usb6009_ai_on_demand_volts(nidaq_usb6009 *dev, double *volts)
     return 0;
 }
 
+/* EP2 completion callback: flags the poll loop that the burst has landed. */
+static void LIBUSB_CALL ep2_done_cb(struct libusb_transfer *t)
+{
+    if (t->status == LIBUSB_TRANSFER_COMPLETED || t->status == LIBUSB_TRANSFER_CANCELLED) {
+        *(int *)t->user_data = 1;
+    }
+}
+
+/* Captured post-timed postamble (ai.pcapng frames after the EP2 burst,
+ * aicont.pcapng teardown): 01 0b / 01 0c / 01 0c 02 03 / 01 0d. */
+static const uint8_t POST1[] = { 0x01,0x0b,0x02,0x00,0x00,0x00 };
+static const uint8_t POST2[] = { 0x01,0x0c,0x02,0x00,0x00,0x00 };
+static const uint8_t POST3[] = { 0x01,0x0c,0x02,0x03,0x00,0x00 };
+static const uint8_t POST4[] = { 0x01,0x0d,0x02,0x00,0x00,0x00 };
+
 int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
+                               unsigned n_chan, unsigned chan_lo,
                                unsigned n_samples, uint16_t *codes,
                                size_t max_codes, size_t *got)
 {
     if (dev == NULL || dev->handle == NULL || codes == NULL || got == NULL) {
         return -1;
     }
-    /* Only the captured 2-channel (ai0:1) timed template is implemented;
-     * a 1-channel timed capture was not taken (honest limitation). */
+    /* Captured templates: 2-channel finite (ai0:ai1, ai.pcapng) and
+     * 1-channel finite ai0 / ai1 (ai1ch.pcapng). */
     *got = 0;
+    if ((n_chan != 1 && n_chan != 2) || (n_chan == 2 && chan_lo != 0) ||
+        (n_chan == 1 && chan_lo > 1)) {
+        return -1;  /* only captured channel sets */
+    }
     if (rate_hz == 0 || rate_hz > 24000000u || n_samples == 0 ||
-        (size_t)n_samples * 2 > max_codes) {
+        (size_t)n_samples * n_chan > max_codes) {
         return -1;
     }
     uint32_t div24 = 24000000u / rate_hz;
     if (div24 < 500u || div24 > 0xfffff0u) {  /* 48 kS/s max, 24-bit field */
         return -1;                            /* observed range: 1000..240000 */
     }
-    unsigned nbytes = n_samples * 2 * 2;      /* 2 ch, 2 B per code */
+    unsigned nbytes = n_samples * n_chan * 2;
 
-    /* Captured 2-channel timed config (ai.pcapng 12:07:33 / :34 / :36 / :37). */
-    static const uint8_t P1[] = { 0x01,0x0f,0x02,0x02, 0x00,0x00,0x00,0x06, 0x00,0x00,0x00,0x01,0x00,0x00 };
-    static const uint8_t P2[] = { 0x01,0x0e,0x02,0x02, 0x00,0x00,0x00,0x04,0x02,0x02 };
-    static const uint8_t P3[] = { 0x01,0x10,0x02,0x02, 0x00,0x00,0x00,0x00,
-                                  0x27,0x10, 0xff,0xff, 0xd8,0xf0, 0xfd,0xfd,
-                                  0x00,0x06, 0x00,0x00, 0x00,0x01 };
+    /* Transition settle (ai.pcapng): after an on-demand session's postamble
+     * (t=8.947), NI's own driver waits ~310 ms before the first timed config
+     * command (t=9.256). Issuing timed config immediately after on-demand
+     * reads leaves the device not ACKing the config commands (observed
+     * 2026-12-07: -6/-1002 ACK timeouts without this settle). */
+    usleep(300000);
+
+    /* Captured 2-channel timed config (ai.pcapng 12:07:33 / :34 / :36 / :37)
+     * and 1-channel variant (ai1ch.pcapng): the length words in P1/P2/P3
+     * scale with channel count (0004/0003/0004 for 1 ch, 0006/0004/0006 for
+     * 2 ch) and P1 carries the low channel index; P3's trailing word is
+     * n_chan-1 (0000 for both ai0-only and ai1-only). */
+    uint8_t P1[14] = { 0x01,0x0f,0x02,0x02, 0x00,0x00 };
+    /* P2 is 10 bytes on the wire for both channel counts (ai.pcapng frame
+     * 1082, ai1ch.pcapng frame 1241); declared with full size -- writing
+     * P2[6..9] on a 6-element array sent a truncated 6-byte command and
+     * derailed the config chain (probe-fixed capture, 2026-12-07). */
+    uint8_t P2[10] = { 0x01,0x0e,0x02,0x02, 0x00,0x00 };
+    /* P3 is always 22 bytes (ai.pcapng frame 1086, ai1ch.pcapng frame
+     * 1245) -- same OOB hazard as P2. */
+    uint8_t P3[22] = { 0x01,0x10,0x02,0x02, 0x00,0x00,0x00,0x00,
+                       0x27,0x10, 0xff,0xff, 0xd8,0xf0, 0xfd,0xfd };
+    size_t p1_len;
+    P1[6] = 0x00; P1[7] = (uint8_t)(2 + 2 * n_chan);
+    P2[6] = 0x00; P2[7] = (uint8_t)(2 + n_chan);
+    P2[8] = 0x02; P2[9] = (uint8_t)(n_chan == 2 ? 0x02 : 0x00);
+    if (n_chan == 1) {
+        /* 1-ch P1 is 10 bytes on the wire (ai1ch.pcapng frames 309/1238). */
+        P1[8] = (uint8_t)(chan_lo >> 8);
+        P1[9] = (uint8_t)chan_lo;
+        p1_len = 10;
+    } else {
+        P1[8] = 0x00; P1[9] = 0x00;   /* low channel */
+        P1[10] = 0x00; P1[11] = 0x01; /* high channel */
+        P1[12] = 0x00; P1[13] = 0x00;
+        p1_len = 14;
+    }
+    P3[16] = 0x00; P3[17] = (uint8_t)(2 + 2 * n_chan);
+    P3[18] = 0x00; P3[19] = 0x00;
+    P3[20] = 0x00; P3[21] = (uint8_t)(n_chan - 1);
     static const uint8_t P4[] = { 0x01,0x0e,0x02,0x00, 0x00,0x00,0x01,0x00,0x00,0x00 };
     uint8_t P5[] = { 0x01,0x16,0x02,0x00, 0x00,0x00, 0x00,0x00,0x00,0x00 };
     P5[6] = (uint8_t)(div24 >> 24); P5[7] = (uint8_t)(div24 >> 16);
@@ -405,7 +493,10 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     static const uint8_t STOP[]  = { 0x01,0x15,0x02,0x00,0x00,0x00 };
     static const uint8_t C118[]  = { 0x01,0x18,0x02,0x00,0x00,0x00 };
     uint8_t P10[] = { 0x00,0x12,0x02,0x03, 0x00,0x00, 0x00,0x00,0x00,0x00 };
-    P10[8] = (uint8_t)(nbytes >> 8); P10[9] = (uint8_t)nbytes;
+    /* Byte budget is a u32 at offset 6 (captures: finite nbytes; continuous
+     * arms 0x7fffffff). */
+    P10[6] = (uint8_t)(nbytes >> 24); P10[7] = (uint8_t)(nbytes >> 16);
+    P10[8] = (uint8_t)(nbytes >> 8);  P10[9] = (uint8_t)nbytes;
     static const uint8_t Q1[] = { 0x01,0x0f,0x02,0x03,0x00,0x00 };
     static const uint8_t Q2[] = { 0x01,0x09,0x02,0x03,0x00,0x00 };
     static const uint8_t Q3[] = { 0x01,0x09,0x02,0x00,0x00,0x00 };
@@ -413,7 +504,7 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     static const uint8_t POLL[] = { 0x01,0x13,0x02,0x03,0x00,0x00 };
     static const uint8_t POLL2[] = { 0x01,0x10,0x02,0x03,0x00,0x00 };
 
-    if (nidaq_usb6009_cmd(dev, P1, sizeof(P1)) != 0 ||
+    if (nidaq_usb6009_cmd(dev, P1, p1_len) != 0 ||
         nidaq_usb6009_cmd(dev, P2, sizeof(P2)) != 0 ||
         nidaq_usb6009_cmd(dev, P3, sizeof(P3)) != 0 ||
         nidaq_usb6009_cmd(dev, P4, sizeof(P4)) != 0 ||
@@ -432,29 +523,71 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     (void)nidaq_usb6009_cmd(dev, Q3, sizeof(Q3));
     (void)nidaq_usb6009_cmd(dev, Q4, sizeof(Q4));
 
-    /* Stream: raw 16-bit BE codes on EP2 IN. The capture shows the host
-     * posting the EP2 read during polling and the device delivering the
-     * full buffer when the acquisition completes; a blocking read with a
-     * duration-scaled timeout reproduces this without the 64 ms status
-     * poll loop. */
+    /* Stream: raw 16-bit BE codes on EP2 IN. Captured flow (ai.pcapng
+     * 9.256-9.366, ai1ch.pcapng): the host posts the EP2 read while the
+     * status polls (01 13 02 03 / 01 10 02 03, ~64 ms apart) are running and
+     * the device delivers the whole buffer as one transfer when done. The
+     * poll loop is required: issuing the EP2 read as one blocking call
+     * without polls left the device un-streaming and un-enumerating
+     * (observed 2026-12-07); the poll-loop form reproduced the capture and
+     * streamed data on the first try (probe evidence, 2026-12-07). */
     uint8_t *buf = (uint8_t *)malloc(nbytes);
     if (buf == NULL) {
         return -8;
     }
-    int transferred = 0;
-    unsigned timeout_ms = (nbytes * 1000u) / (rate_hz * 2u * 2u) + 5000u;
-    int rc = libusb_bulk_transfer(dev->handle, NIDAQ_USB6009_EP2_IN, buf,
-                                  (int)nbytes, &transferred, timeout_ms);
-    if (rc == 0 && transferred > 0) {
-        /* Final status poll (device reports done) + postamble, as captured. */
-        (void)nidaq_usb6009_cmd(dev, POLL, sizeof(POLL));
-        (void)nidaq_usb6009_cmd(dev, POLL2, sizeof(POLL2));
-        (void)nidaq_usb6009_cmd(dev, STOP, sizeof(STOP));
+    struct libusb_transfer *t = libusb_alloc_transfer(0);
+    if (t == NULL) {
+        free(buf);
+        return -8;
+    }
+    int done = 0;
+    libusb_fill_bulk_transfer(t, dev->handle, NIDAQ_USB6009_EP2_IN, buf,
+                              (int)nbytes, ep2_done_cb, &done, 0);
+    int src = libusb_submit_transfer(t);
+    if (src != 0) {
+        libusb_free_transfer(t);
+        free(buf);
+        return src;
+    }
+
+    /* ~64 ms poll cadence as captured (3.447 -> 3.511 -> 3.575 ...). */
+    unsigned duration_ms = (unsigned)(n_samples * 1000u / rate_hz) + 1u;
+    unsigned budget_ms = duration_ms + 5000u;
+    unsigned waited = 0;
+    while (!done && waited <= budget_ms) {
+        usleep(64000);
+        waited += 64;
+        struct timeval tv = { 0, 0 };
+        libusb_handle_events_timeout(dev->ctx, &tv);
+        if (done) {
+            break;
+        }
+        (void)cmd_status_ack(dev, POLL, sizeof(POLL));
+        (void)cmd_status_ack(dev, POLL2, sizeof(POLL2));
+    }
+    if (!done) {
+        libusb_cancel_transfer(t);
+        struct timeval tv = { 1, 0 };
+        libusb_handle_events_timeout(dev->ctx, &tv);
+        libusb_free_transfer(t);
+        free(buf);
+        return -7;  /* no EP2 stream: acquisition never completed */
+    }
+    int transferred = (int)t->actual_length;
+    libusb_free_transfer(t);
+
+    if (transferred > 0) {
+        /* Postamble exactly as captured (ai.pcapng frames after the EP2
+         * burst: 01 0b / 01 0c / 01 0c 02 03 / 01 0d). */
+        (void)nidaq_usb6009_cmd(dev, POST1, sizeof(POST1));
+        (void)nidaq_usb6009_cmd(dev, POST2, sizeof(POST2));
+        (void)nidaq_usb6009_cmd(dev, POST3, sizeof(POST3));
+        (void)nidaq_usb6009_cmd(dev, POST4, sizeof(POST4));
         *got = (size_t)transferred / 2;
         for (size_t i = 0; i < *got; i++) {
             codes[i] = (uint16_t)((buf[2 * i] << 8) | buf[2 * i + 1]);
         }
     }
     free(buf);
-    return transferred > 0 ? 0 : (rc != 0 ? rc : -9);
+    return transferred > 0 ? 0 : -9;
 }
