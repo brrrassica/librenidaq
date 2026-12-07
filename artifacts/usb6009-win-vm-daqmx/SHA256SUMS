@@ -15,3 +15,4 @@ acae710c3faf351bd1fd94df8399d2eeb7e52c76fc1f1e2a6efc7b9fca2df9c1  reset.driver.l
 8a90fa771d420a00dbfba91a5679d0d0c7681950bbecbb014d2d9e4355bb6af0  loopback-abi.txt
 839be06336a4894366eeca25464d048618d32106896572b48990f893ba1eca05  artifacts/usb6009-win-vm-daqmx/round1-abi.log
 2cdbe3b2a38c86a42e52c554d746e6b34a68d64795e551dff3331dbb23360110  /home/sam/projects/librenidaq/artifacts/usb6009-win-vm-daqmx/round2-abi.log
+bf3e0168c8ff19d1269942a8db20b4e0e6788296082f1ed9d290327adacd3b5e  /home/sam/projects/librenidaq/artifacts/usb6009-win-vm-daqmx/round3-abi.log

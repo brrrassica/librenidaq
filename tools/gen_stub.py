@@ -114,6 +114,47 @@ SPECIAL = {
         return default_rc();
     }
 }""",
+    "DAQmxGetDeviceAttribute": """EXPORT int32_t DAQmxGetDeviceAttribute(
+    const char *device_name, int32_t attribute, void *value, ...)
+{
+    (void)device_name;
+    log_call_attr("DAQmxGetDeviceAttribute", attribute);
+    if (value == NULL) {
+        return default_rc();
+    }
+    switch (attribute) {
+    case 0x631:  /* ProductType (descriptors: live-probe-output.txt) */
+        STRING_ATTR_VA(value, "USB-6009");
+    case 0x632:  /* SerialNum (USB iSerial "0302BEF2") */
+        *(uint32_t *)value = 0x0302BEF2u;
+        return 0;
+    case 0x22CA:  /* IsSimulated: this is real hardware */
+        *(int32_t *)value = 0;
+        return 0;
+    case 0x29A9:  /* ProductCategory */
+        *(int32_t *)value = 14646;  /* ProductCategory.USBDAQ */
+        return 0;
+    case 0x231E:  /* AI physical chans (8 single-ended) */
+        STRING_ATTR_VA(value,
+            "Dev1/ai0,Dev1/ai1,Dev1/ai2,Dev1/ai3,"
+            "Dev1/ai4,Dev1/ai5,Dev1/ai6,Dev1/ai7");
+    case 0x231F:  /* AO physical chans */
+        STRING_ATTR_VA(value, "Dev1/ao0,Dev1/ao1");
+    case 0x2320:  /* DI lines */
+    case 0x2322:  /* DO lines */
+        STRING_ATTR_VA(value,
+            "Dev1/port0/line0,Dev1/port0/line1,Dev1/port0/line2,"
+            "Dev1/port0/line3,Dev1/port0/line4,Dev1/port0/line5,"
+            "Dev1/port0/line6,Dev1/port0/line7,"
+            "Dev1/port1/line0,Dev1/port1/line1,"
+            "Dev1/port1/line2,Dev1/port1/line3");
+    case 0x2321:  /* DI ports */
+    case 0x2323:  /* DO ports */
+        STRING_ATTR_VA(value, "Dev1/port0,Dev1/port1");
+    default:
+        return default_rc();
+    }
+}""",
     "DAQmxGetTaskAttribute": """EXPORT int32_t DAQmxGetTaskAttribute(
     void *task, int32_t attribute, void *value, ...)
 {
@@ -984,6 +1025,18 @@ static int32_t write_string_attribute(char *buffer, int buffer_size, const char 
     memcpy(buffer, value, needed);
     return 0;
 }}
+
+/* String device/channel attribute: buffer size arrives as the next vararg
+ * after `value` in the caller's argument list. */
+#define STRING_ATTR_VA(value, text) \\
+    do {{ \\
+        int lr_bufsz; \\
+        va_list lr_args; \\
+        va_start(lr_args, value); \\
+        lr_bufsz = va_arg(lr_args, int); \\
+        va_end(lr_args); \\
+        return write_string_attribute((char *)(value), lr_bufsz, (text)); \\
+    }} while (0)
 
 /* NI-DAQmx error-string convention: a NULL buffer or size 0 queries the
  * required size (returned positively); a too-small buffer still receives a
