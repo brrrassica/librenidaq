@@ -136,6 +136,13 @@ int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev);
  * start/stop bookkeeping). */
 int nidaq_usb6009_cont_active(nidaq_usb6009 *dev);
 
+/* Digital I/O port primitives (dio.pcapng). Direction mask: bit i = line i
+ * is output (0xff = all 8 port0 lines out, 0xf0 = lines 4-7 out / 0-3 in).
+ * Read values are whole-port; line masking is host-side. */
+int nidaq_usb6009_dio_read_port(nidaq_usb6009 *dev, uint8_t *value);
+int nidaq_usb6009_dio_write_port(nidaq_usb6009 *dev, uint8_t value);
+int nidaq_usb6009_dio_set_dir(nidaq_usb6009 *dev, uint8_t dirmask);
+
 #ifdef __cplusplus
 }
 #endif

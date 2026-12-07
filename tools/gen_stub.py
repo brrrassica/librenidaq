@@ -79,6 +79,7 @@ SPECIAL = {
     case -5004: msg = "librenidaq: AI transport error (framed read failed)"; break;
     case -5005: msg = "librenidaq: timed AI limited to captured finite templates (1-ch ai0/ai1, 2-ch ai0:ai1); other channel sets / continuous mode are not captured yet"; break;
     case -5006: msg = "librenidaq: hardware-timed AO waveform not implemented (no capture evidence)"; break;
+    case -5007: msg = "librenidaq: DIO transport error (framed port command failed)"; break;
     default: break;
     }
     return write_error_string(buffer, buffer_size, msg);
@@ -251,6 +252,16 @@ SPECIAL = {
                 type = 10102;
             }
         }
+        for (uint32_t i = 0; i < ts->n_di; i++) {
+            if (strcmp(ts->di_chans[i], shortname) == 0) {
+                type = 10151;  /* ChannelType.DIGITAL_INPUT */
+            }
+        }
+        for (uint32_t i = 0; i < ts->n_do; i++) {
+            if (strcmp(ts->do_chans[i], shortname) == 0) {
+                type = 10153;  /* ChannelType.DIGITAL_OUTPUT */
+            }
+        }
     }
     if (attribute == 0x187F) {  /* channel type */
         *(int32_t *)value = type;
@@ -351,6 +362,30 @@ SPECIAL = {
             }
             return write_string_attribute((char *)value, buffer_size, joined);
         }
+        if (ts != NULL && ts->n_di > 0) {
+            joined[0] = '\0';
+            for (uint32_t i = 0; i < ts->n_di; i++) {
+                char one[LR_CHAN_LEN];
+                lr_dio_report_name(ts->di_chans[i], one, sizeof(one));
+                if (i > 0) {
+                    strncat(joined, ",", sizeof(joined) - strlen(joined) - 1);
+                }
+                strncat(joined, one, sizeof(joined) - strlen(joined) - 1);
+            }
+            return write_string_attribute((char *)value, buffer_size, joined);
+        }
+        if (ts != NULL && ts->n_do > 0) {
+            joined[0] = '\0';
+            for (uint32_t i = 0; i < ts->n_do; i++) {
+                char one[LR_CHAN_LEN];
+                lr_dio_report_name(ts->do_chans[i], one, sizeof(one));
+                if (i > 0) {
+                    strncat(joined, ",", sizeof(joined) - strlen(joined) - 1);
+                }
+                strncat(joined, one, sizeof(joined) - strlen(joined) - 1);
+            }
+            return write_string_attribute((char *)value, buffer_size, joined);
+        }
         return write_string_attribute((char *)value, buffer_size, last_created_chan);
     }
     lr_task *ts = task_lookup(task);
@@ -363,6 +398,13 @@ SPECIAL = {
         return 0;
     case 0x1826:  /* Read.AutoStart */
         *(int32_t *)value = ts ? ts->read_auto_start : 0;
+        return 0;
+    case 0x217C:  /* Read.DI.NumBooleansPerChan */
+        if (ts == NULL || ts->n_di == 0) {
+            return default_rc();
+        }
+        *(uint32_t *)value = (uint32_t)__builtin_popcount(
+            lr_dio_lines_mask(ts->di_chans, ts->n_di));
         return 0;
     default:
         return default_rc();
@@ -428,6 +470,15 @@ SPECIAL = {
     }
     if (attribute == 0x190C) {  /* Write.RelativeTo */
         *(int32_t *)value = ts ? ts->write_relative_to : 10428;
+        return 0;
+    }
+    if (attribute == 0x217F) {  /* Write.DO.NumBooleansPerChan */
+        lr_task *ts2 = task_lookup(task);
+        if (ts2 == NULL || ts2->n_do == 0) {
+            return default_rc();
+        }
+        uint8_t dm = lr_dio_lines_mask(ts2->do_chans, ts2->n_do);
+        *(uint32_t *)value = (uint32_t)__builtin_popcount(dm);
         return 0;
     }
     return default_rc();
@@ -508,6 +559,60 @@ SPECIAL = {
         snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
     }
     last_created_chan_type = 10100;  /* ChannelType.ANALOG_INPUT */
+    return 0;
+}""",
+    "DAQmxCreateDIChan": """EXPORT int32_t DAQmxCreateDIChan(
+    void *task, const char *physical_channel, const char *name,
+    int32_t line_grouping)
+{
+    (void)name;
+    (void)line_grouping;
+    log_call("DAQmxCreateDIChan");
+    lr_task *ts = task_lookup(task);
+    if (ts != NULL && physical_channel != NULL) {
+        if (line_grouping == 1) {  /* CHAN_FOR_ALL_LINES: one channel */
+            chan_short_name(physical_channel,
+                            ts->di_chans[ts->n_di < LR_MAX_CHANS
+                                             ? ts->n_di : LR_MAX_CHANS - 1],
+                            LR_CHAN_LEN);
+            if (ts->n_di < LR_MAX_CHANS) {
+                ts->n_di++;
+            }
+        } else {
+            task_add_chan(physical_channel, ts->di_chans, &ts->n_di);
+        }
+    }
+    if (physical_channel != NULL) {
+        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
+    }
+    last_created_chan_type = 10151;  /* ChannelType.DIGITAL_INPUT */
+    return 0;
+}""",
+    "DAQmxCreateDOChan": """EXPORT int32_t DAQmxCreateDOChan(
+    void *task, const char *physical_channel, const char *name,
+    int32_t line_grouping)
+{
+    (void)name;
+    (void)line_grouping;
+    log_call("DAQmxCreateDOChan");
+    lr_task *ts = task_lookup(task);
+    if (ts != NULL && physical_channel != NULL) {
+        if (line_grouping == 1) {  /* CHAN_FOR_ALL_LINES: one channel */
+            chan_short_name(physical_channel,
+                            ts->do_chans[ts->n_do < LR_MAX_CHANS
+                                             ? ts->n_do : LR_MAX_CHANS - 1],
+                            LR_CHAN_LEN);
+            if (ts->n_do < LR_MAX_CHANS) {
+                ts->n_do++;
+            }
+        } else {
+            task_add_chan(physical_channel, ts->do_chans, &ts->n_do);
+        }
+    }
+    if (physical_channel != NULL) {
+        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
+    }
+    last_created_chan_type = 10153;  /* ChannelType.DIGITAL_OUTPUT */
     return 0;
 }""",
     "DAQmxCfgSampClkTiming": """EXPORT int32_t DAQmxCfgSampClkTiming(
@@ -809,24 +914,42 @@ SPECIAL = {
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
+    int started_before = ts->started;
     ts->started = 1;
-    if (usb_mode() && ts->timing_set && ts->sample_mode == 10123 &&
-        ts->n_ai > 0 && lr_timed_template_ok(ts)) {
-        /* Continuous AI: arming happens at start (aicont.pcapng grammar);
-         * ReadAnalogF64 lazily starts only if this didn't happen. */
+    if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
         if (dev == NULL) {
             return -5002;
         }
-        if (!nidaq_usb6009_cont_active(dev)) {
-            unsigned chan_lo = 0;
-            if (ts->n_ai == 1) {
-                chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+        if (!started_before && ts->n_do > 0) {
+            /* DO start preamble (dio.pcapng frames 1616-1626). */
+            uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
+            int rc = lr_dio_do_start(dev, mask);
+            if (rc != 0) {
+                return rc;
             }
-            int src = nidaq_usb6009_ai_cont_start(
-                dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo);
-            if (src != 0) {
-                return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+        }
+        if (!started_before && ts->n_di > 0) {
+            uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
+            int rc = lr_dio_di_start(dev, mask);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+        if (ts->timing_set && ts->sample_mode == 10123 &&
+            ts->n_ai > 0 && lr_timed_template_ok(ts)) {
+            /* Continuous AI: arming happens at start (aicont.pcapng grammar);
+             * ReadAnalogF64 lazily starts only if this didn't happen. */
+            if (!nidaq_usb6009_cont_active(dev)) {
+                unsigned chan_lo = 0;
+                if (ts->n_ai == 1) {
+                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+                }
+                int src = nidaq_usb6009_ai_cont_start(
+                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo);
+                if (src != 0) {
+                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+                }
             }
         }
     }
@@ -889,6 +1012,306 @@ SPECIAL = {
     default:
         return -5001;
     }
+}""",
+    "DAQmxWriteDigitalU32": """EXPORT int32_t DAQmxWriteDigitalU32(
+    void *task, int32_t samples_per_channel, uint32_t auto_start,
+    double timeout, int32_t data_layout, const uint32_t *data,
+    int32_t *written, uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxWriteDigitalU32");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_do == 0 || data == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no DO channel) */
+    }
+    if (written != NULL) {
+        *written = 0;
+    }
+    if (!usb_mode()) {
+        if (written != NULL) {
+            *written = samples_per_channel;
+        }
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
+    int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    if (!auto_start && !ts->started && !ts->timing_set) {
+        /* NI refuses on-demand writes to a stopped task (-200846). */
+        return -200846;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        /* One channel per port task in the captured grammar; per-sample
+         * value is the packed port word (GROUP_BY_CHANNEL layout 0). */
+        uint32_t v = data_layout == 0 || ts->n_do == 1
+            ? data[(size_t)i]
+            : data[(size_t)i * ts->n_do];
+        int rc = lr_dio_scalar_write(dev, mask, v, ts->started);
+        ts->started = 1;
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    if (written != NULL) {
+        *written = n;
+    }
+    return 0;
+}""",
+    "DAQmxWriteDigitalScalarU32": """EXPORT int32_t DAQmxWriteDigitalScalarU32(
+    void *task, uint32_t auto_start, double timeout, uint32_t value,
+    uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxWriteDigitalScalarU32");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_do == 0) {
+        return -5001;  /* librenidaq: bad arguments (no DO channel) */
+    }
+    if (!auto_start && !ts->started && !ts->timing_set) {
+        return -200846;  /* NI: on-demand write to stopped task */
+    }
+    if (!usb_mode()) {
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
+    int rc = lr_dio_scalar_write(dev, mask, value, ts->started);
+    ts->started = 1;
+    return rc;
+}""",
+    "DAQmxReadDigitalScalarU32": """EXPORT int32_t DAQmxReadDigitalScalarU32(
+    void *task, double timeout, uint32_t *value, uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxReadDigitalScalarU32");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_di == 0 || value == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no DI channel) */
+    }
+    if (!usb_mode()) {
+        *value = 0;
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
+    if (!ts->started) {
+        int rc = lr_dio_di_start(dev, mask);
+        if (rc != 0) {
+            return rc;
+        }
+        ts->started = 1;
+    }
+    uint8_t v = 0;
+    if (nidaq_usb6009_dio_read_port(dev, &v) != 0) {
+        return -5007;  /* librenidaq: DIO transport error */
+    }
+    /* Whole-port read; line masking is host-side (dio.pcapng frame 1654:
+     * raw 0xaf, driver reported 15 = 0xaf & lines0:3). */
+    *value = v & mask;
+    return 0;
+}""",
+    "DAQmxReadDigitalU32": """EXPORT int32_t DAQmxReadDigitalU32(
+    void *task, int32_t samples_per_channel, double timeout,
+    int32_t fill_mode, uint32_t *data, uint32_t array_size,
+    int32_t *read, uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxReadDigitalU32");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_di == 0 || data == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no DI channel) */
+    }
+    if (!usb_mode()) {
+        if (data != NULL && array_size > 0) {
+            memset(data, 0, (size_t)array_size * sizeof(*data));
+        }
+        if (read != NULL) {
+            *read = 0;
+        }
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
+    if (!ts->started) {
+        int rc = lr_dio_di_start(dev, mask);
+        if (rc != 0) {
+            return rc;
+        }
+        ts->started = 1;
+    }
+    uint32_t want = samples_per_channel < 0
+        ? 1u : (uint32_t)samples_per_channel;
+    if (want > array_size) {
+        want = array_size;
+    }
+    uint32_t n = 0;
+    for (; n < want; n++) {
+        uint8_t v = 0;
+        if (nidaq_usb6009_dio_read_port(dev, &v) != 0) {
+            break;
+        }
+        for (uint32_t c = 0; c < ts->n_di; c++) {
+            uint8_t lm = lr_dio_lines_mask(&ts->di_chans[c], 1);
+            if (fill_mode == 0) {          /* GROUP_BY_CHANNEL */
+                data[(size_t)c * want + n] = v & lm;
+            } else {                       /* GROUP_BY_SCAN_NUMBER */
+                data[(size_t)n * ts->n_di + c] = v & lm;
+            }
+        }
+    }
+    if (read != NULL) {
+        *read = (int32_t)n;
+    }
+    return n == want ? 0 : -5007;
+}""",
+    "DAQmxWriteDigitalLines": """EXPORT int32_t DAQmxWriteDigitalLines(
+    void *task, int32_t samples_per_channel, uint32_t auto_start,
+    double timeout, int32_t data_layout, const uint8_t *data,
+    uint32_t array_size, int32_t *written, uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxWriteDigitalLines");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_do == 0 || data == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no DO channel) */
+    }
+    if (written != NULL) {
+        *written = 0;
+    }
+    if (!usb_mode()) {
+        if (written != NULL) {
+            *written = samples_per_channel;
+        }
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
+    uint32_t n_lines = 0;
+    for (uint32_t c = 0; c < ts->n_do; c++) {
+        n_lines += (uint32_t)__builtin_popcount(lr_dio_lines_mask(
+            &ts->do_chans[c], 1));
+    }
+    if (n_lines == 0) {
+        n_lines = 1;
+    }
+    int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    if (!auto_start && !ts->started && !ts->timing_set) {
+        return -200846;  /* NI: on-demand write to stopped task */
+    }
+    if (auto_start && !ts->started) {
+        int rc = lr_dio_do_start(dev, mask);
+        if (rc != 0) {
+            return rc;
+        }
+        ts->started = 1;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        uint32_t packed = 0;
+        uint32_t line = 0;
+        for (uint32_t c = 0; c < ts->n_do; c++) {
+            uint8_t lm = lr_dio_lines_mask(&ts->do_chans[c], 1);
+            for (int b = 0; b < 8; b++) {
+                if (!(lm & (1u << b))) {
+                    continue;
+                }
+                size_t idx = data_layout == 0
+                    ? (size_t)c * (uint32_t)n + (uint32_t)i
+                    : (size_t)i * n_lines + line;
+                if (idx < array_size && data[idx]) {
+                    packed |= 1u << b;
+                }
+                line++;
+            }
+        }
+        if (lr_dio_scalar_write(dev, mask, packed, ts->started) != 0) {
+            return -5007;  /* librenidaq: DIO transport error */
+        }
+        ts->started = 1;
+    }
+    if (written != NULL) {
+        *written = n;
+    }
+    return 0;
+}""",
+    "DAQmxReadDigitalLines": """EXPORT int32_t DAQmxReadDigitalLines(
+    void *task, int32_t samples_per_channel, double timeout,
+    int32_t fill_mode, uint8_t *data, uint32_t array_size,
+    int32_t *samps_per_chan_read, int32_t *num_bytes_per_samp,
+    uint32_t *reserved)
+{
+    (void)timeout;
+    (void)reserved;
+    log_call("DAQmxReadDigitalLines");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || ts->n_di == 0 || data == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no DI channel) */
+    }
+    if (data != NULL && array_size > 0) {
+        memset(data, 0, (size_t)array_size);
+    }
+    if (num_bytes_per_samp != NULL) {
+        *num_bytes_per_samp = (int32_t)ts->n_di;
+    }
+    if (samps_per_chan_read != NULL) {
+        *samps_per_chan_read = 0;
+    }
+    if (!usb_mode()) {
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
+    if (!ts->started) {
+        int rc = lr_dio_di_start(dev, mask);
+        if (rc != 0) {
+            return rc;
+        }
+        ts->started = 1;
+    }
+    int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    int32_t done = 0;
+    for (; done < n; done++) {
+        uint8_t v = 0;
+        if (nidaq_usb6009_dio_read_port(dev, &v) != 0) {
+            break;
+        }
+        for (uint32_t c = 0; c < ts->n_di; c++) {
+            uint8_t lm = lr_dio_lines_mask(&ts->di_chans[c], 1);
+            if (fill_mode == 0) {          /* GROUP_BY_CHANNEL */
+                data[(size_t)c * (uint32_t)n + (uint32_t)done] =
+                    (uint8_t)((v & lm) != 0);
+            } else {                       /* GROUP_BY_SCAN_NUMBER */
+                data[(size_t)done * ts->n_di + c] =
+                    (uint8_t)((v & lm) != 0);
+            }
+        }
+    }
+    if (samps_per_chan_read != NULL) {
+        *samps_per_chan_read = done;
+    }
+    return done == n ? 0 : -5007;
 }""",
 }
 
@@ -966,6 +1389,10 @@ typedef struct {{
     uint32_t n_ai;
     char ao_chans[LR_MAX_CHANS][LR_CHAN_LEN];
     uint32_t n_ao;
+    char di_chans[LR_MAX_CHANS][LR_CHAN_LEN];  /* "port0", "line0:3", ... */
+    uint32_t n_di;
+    char do_chans[LR_MAX_CHANS][LR_CHAN_LEN];
+    uint32_t n_do;
     int timing_set;             /* DAQmxCfgSampClkTiming seen */
     double rate;
     int32_t active_edge;
@@ -1040,13 +1467,24 @@ static int add_range_token(const char *tok,
     if (lo > hi || hi - lo + 1 > 64) {{
         return 0;
     }}
-    size_t base_len = (size_t)(p - tok);
+    size_t base_len = (size_t)(p - seg);   /* short-name prefix length */
     for (int i = lo; i <= hi && *count < LR_MAX_CHANS; i++) {{
         char full[LR_CHAN_LEN];
-        snprintf(full, sizeof(full), "%.*s%d", (int)base_len, tok, i);
+        snprintf(full, sizeof(full), "%.*s%d", (int)base_len, seg, i);
         chan_short_name(full, chans[(*count)++], LR_CHAN_LEN);
     }}
     return 1;
+}}
+
+/* Virtual channel name for DI/DO "channels to read" output: nidaqmx's
+ * unflatten expands colon ranges, so a CHAN_FOR_ALL_LINES group ("line0:3")
+ * is reported as its first line ("line0") -- one channel, like real DAQmx. */
+static void lr_dio_report_name(const char *c, char *out, size_t outlen)
+{{
+    const char *colon = c != NULL ? strchr(c, ':') : NULL;
+    snprintf(out, outlen, "%.*s",
+             colon != NULL ? (int)(colon - c) : (int)strlen(c ? c : ""),
+             c != NULL ? c : "");
 }}
 
 /* Comma-separated physical channel list -> short-name entries. */
@@ -1122,6 +1560,105 @@ static nidaq_usb6009 *usb_open(void)
         }}
     }}
     return dev;
+}}
+
+/* ---- Digital I/O state (dio.pcapng) --------------------------------------
+ * Direction and output-register state are host-side bookkeeping for the
+ * single USB-6009 port0; the wire carries whole-port commands only. */
+static uint8_t lr_dio_dir;   /* bit i = line i is an output */
+static uint8_t lr_dio_out;   /* last written output register */
+
+/* Short channel names ("port0", "line0:3") -> port0 line mask.  The
+ * USB-6009 has one DIO port, so bare "portN" spans all 8 lines. */
+static uint8_t lr_dio_lines_mask(char chans[][LR_CHAN_LEN], uint32_t n)
+{{
+    uint8_t mask = 0;
+    for (uint32_t i = 0; i < n; i++) {{
+        const char *c = chans[i];
+        if (strncmp(c, "port", 4) == 0) {{
+            return 0xff;
+        }}
+        if (strncmp(c, "line", 4) != 0) {{
+            continue;
+        }}
+        int lo = atoi(c + 4);
+        const char *colon = strchr(c + 4, ':');
+        int hi = colon != NULL ? atoi(colon + 1) : lo;
+        for (int b = lo; b <= hi && b < 8; b++) {{
+            mask |= (uint8_t)(1u << b);
+        }}
+    }}
+    return mask;
+}}
+
+/* DO task start preamble (dio.pcapng frames 1616-1626): read the port,
+ * write the read value back (output register init), then set the DO lines
+ * as outputs. */
+static int lr_dio_do_start(nidaq_usb6009 *dev, uint8_t mask)
+{{
+    uint8_t v = 0;
+    int rc = nidaq_usb6009_dio_read_port(dev, &v);
+    if (rc != 0) {{
+        return -5007;  /* librenidaq: DIO transport error */
+    }}
+    rc = nidaq_usb6009_dio_write_port(dev, v);
+    if (rc != 0) {{
+        return -5007;
+    }}
+    lr_dio_out = v;
+    uint8_t nd = lr_dio_dir | mask;
+    if (nd != lr_dio_dir) {{
+        rc = nidaq_usb6009_dio_set_dir(dev, nd);
+        if (rc != 0) {{
+            return -5007;
+        }}
+        lr_dio_dir = nd;
+    }}
+    return 0;
+}}
+
+/* DI task start: DI lines become inputs, everything else unchanged
+ * (dio.pcapng frame 1648: dir ff -> f0 for lines 0:3; a start that would
+ * not change the direction sends nothing, frame 1656). */
+static int lr_dio_di_start(nidaq_usb6009 *dev, uint8_t mask)
+{{
+    uint8_t nd = lr_dio_dir & (uint8_t)~mask;
+    if (nd == lr_dio_dir) {{
+        return 0;
+    }}
+    int rc = nidaq_usb6009_dio_set_dir(dev, nd);
+    if (rc != 0) {{
+        return -5007;
+    }}
+    lr_dio_dir = nd;
+    return 0;
+}}
+
+/* Captured scalar write flow (frames 1628-1644): a write to an already
+ * started task is preceded by a port read; the starting write relies on
+ * the preamble's read.  Line-scoped writes merge into the output
+ * register host-side before the whole-port write command. */
+static int lr_dio_scalar_write(nidaq_usb6009 *dev, uint8_t mask,
+                               uint32_t value, int started_before)
+{{
+    if (!started_before) {{
+        int rc = lr_dio_do_start(dev, mask);
+        if (rc != 0) {{
+            return rc;
+        }}
+    }} else {{
+        uint8_t cur = 0;
+        if (nidaq_usb6009_dio_read_port(dev, &cur) != 0) {{
+            return -5007;
+        }}
+    }}
+    uint8_t out = (uint8_t)((lr_dio_out & (uint8_t)~mask)
+                            | (value & mask));
+    if (nidaq_usb6009_dio_write_port(dev, out) != 0) {{
+        return -5007;
+    }}
+    lr_dio_out = out;
+    return 0;
 }}
 
 static const char *log_path(void)

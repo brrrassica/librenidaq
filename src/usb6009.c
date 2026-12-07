@@ -815,6 +815,63 @@ int nidaq_usb6009_cont_active(nidaq_usb6009 *dev)
     return dev != NULL && dev->cont_active;
 }
 
+/* ---- Digital I/O (dio.pcapng) ------------------------------------------- */
+
+/* Captured forms (dio.pcapng frames 1616-1658):
+ *   port read   01 0e 02 10 00 00 00 03 00 00
+ *               -> extended ACK 01 00 00 00 00 02 00 03 <V8> 00 (10 B)
+ *   port write  01 0f 02 10 00 00 00 03 00 00 03 <V8> 00 00 -> 6-B ACK
+ *   direction   01 12 02 10 00 00 00 04 <M8> 00 00 04 00 00 -> 6-B ACK
+ *               (M8: ff = port0 lines 0-7 output at DO task start; f0 =
+ *               lines 4-7 output / 0-3 input at DI lines0:3 task start).
+ * Line masking of read values is host-side (driver read 15 = 0xaf & 0x0f). */
+int nidaq_usb6009_dio_read_port(nidaq_usb6009 *dev, uint8_t *value)
+{
+    static const uint8_t CMD[] = { 0x01,0x0e,0x02,0x10, 0x00,0x00,
+                                   0x00,0x03, 0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL || value == NULL) {
+        return -1;
+    }
+    int rc = send_framed(dev, CMD, sizeof(CMD));
+    if (rc != 0) {
+        return rc;
+    }
+    uint8_t ack[EP1_MAX_PACKET];
+    int n = recv_framed(dev, ack, sizeof(ack));
+    if (n < 0) {
+        return n;
+    }
+    /* Extended ACK: standard 6-B ACK + status 00 03 + value byte. */
+    if (n < 9 || memcmp(ack, ACK_PAYLOAD, sizeof(ACK_PAYLOAD)) != 0 ||
+        ack[6] != 0x00 || ack[7] != 0x03) {
+        return -5;
+    }
+    *value = ack[8];
+    return 0;
+}
+
+int nidaq_usb6009_dio_write_port(nidaq_usb6009 *dev, uint8_t value)
+{
+    uint8_t CMD[] = { 0x01,0x0f,0x02,0x10, 0x00,0x00, 0x00,0x03,
+                      0x00,0x00, 0x03,0x00, 0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    CMD[11] = value;
+    return nidaq_usb6009_cmd(dev, CMD, sizeof(CMD));
+}
+
+int nidaq_usb6009_dio_set_dir(nidaq_usb6009 *dev, uint8_t dirmask)
+{
+    uint8_t CMD[] = { 0x01,0x12,0x02,0x10, 0x00,0x00, 0x00,0x04,
+                      0x00,0x00, 0x00,0x04, 0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    CMD[8] = dirmask;
+    return nidaq_usb6009_cmd(dev, CMD, sizeof(CMD));
+}
+
 /* Teardown exactly as captured: 01 0b / 01 0c / 01 0c 02 03, then (after
  * the device flushes its FIFO remainder) 01 0d. */
 int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev)

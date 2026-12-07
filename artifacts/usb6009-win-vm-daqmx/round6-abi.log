@@ -1,0 +1,6 @@
+[ok] DO port0 writes 0x0f/0x00/0xaa accepted (1 sample each) written=(1, 1, 1)
+[ok] DI line0:3 read == 15 (floating inputs, dir ff -> f0 applied) v=15
+[ok] DI line0 read == True v=True
+[ok] DI line0:3 read == 15 after driving 0x00 (dir applied, floats high) v=15
+[ok] stopped-task write refused -200846 code=-200846
+FAILURES: 0
