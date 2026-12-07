@@ -56,6 +56,32 @@ int main(void)
     int br = nidaq_usb6009_bulk(dev, NIDAQ_USB6009_EP1_IN, bulk, (int)sizeof(bulk), &xferred, 200);
     printf("bulk IN EP1_IN probe rc=%d transferred=%d (no NI protocol; timeout expected)\n", br, xferred);
 
+    /* Phase 2: framed-command layer derived from artifacts/usb6009-win-vm-daqmx. */
+    printf("-- framed protocol probes (templates from committed captures) --\n");
+    uint16_t code = 0;
+    int rc2 = nidaq_usb6009_ao_write(dev, 0, 0.0, &code);
+    printf("ao_write ao0 0.0V rc=%d raw_code=0x%04x\n", rc2, code);
+    if (rc2 == 0) {
+        uint16_t c2 = 0;
+        nidaq_usb6009_ao_write(dev, 0, 2.5, &c2);
+        printf("ao_write ao0 2.5V raw_code=0x%04x\n", c2);
+        nidaq_usb6009_ao_write(dev, 0, 0.0, NULL);
+    }
+    uint16_t adc = 0;
+    rc2 = nidaq_usb6009_ai_on_demand_raw(dev, &adc);
+    printf("ai_on_demand_raw rc=%d code=0x%04x\n", rc2, adc);
+    if (rc2 == 0) {
+        uint16_t stream[400];
+        size_t got = 0;
+        /* 10 MHz/10000 = 1 kS/s... actually divisor = 24 MHz/rate -> rate 1000,
+         * 200 samples x 2 ch (captured timed template). */
+        rc2 = nidaq_usb6009_ai_timed_raw(dev, 1000, 200, stream, 400, &got);
+        printf("ai_timed 1kS/s 2ch n=200 rc=%d got=%zu first=%04x %04x %04x %04x\n",
+               rc2, got,
+               got > 0 ? stream[0] : 0, got > 1 ? stream[1] : 0,
+               got > 2 ? stream[2] : 0, got > 3 ? stream[3] : 0);
+    }
+
     nidaq_usb6009_close(dev);
     printf("OK closed.\n");
     return 0;

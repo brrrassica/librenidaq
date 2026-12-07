@@ -1,5 +1,9 @@
 # Phase 1: NI USB-6009 wire capture — evidence & status
 
+> **Phase 2 complete:** the protocol decoded from these captures now runs as a real
+> transport under `build/libnidaqmx.so` with zero NI code — see
+> [phase2-transport.md](phase2-transport.md).
+
 Clean-room rules apply (see [approach.md](approach.md)): observed traffic only, **no
 disassembling NI binaries**, check NI EULA, **preserve NI flash before erasing**.
 

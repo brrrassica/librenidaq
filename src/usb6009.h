@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Phase 2: real libusb transport for the NI USB-6009 (clean-room).
+/* Real libusb transport + verified protocol layer for the NI USB-6009 (clean-room).
  *
- * This layer does NOT implement NI's wire protocol. It provides verified
- * USB transport: device discovery, descriptor reading, interface claim,
- * control/bulk transfer, re-enumeration. Protocol opcodes on top of this
- * require Phase-1 captures, which on this system are blocked because
- * NI-DAQmx cannot load its nipalk/nikal kernel driver (see docs/phase1-usb6009.md).
+ * Phase 2: the framed command protocol below was derived exclusively from
+ * host-side usbmon captures of NI-DAQmx driving the device
+ * (artifacts/usb6009-win-vm-daqmx/). No NI code was disassembled; every
+ * command template is a captured byte sequence with parameter words decoded
+ * by differential comparison across captures (see tools/frame_trace.py).
  */
 #ifndef LIBRENIDAQ_USB6009_H
 #define LIBRENIDAQ_USB6009_H
@@ -56,6 +56,59 @@ int  nidaq_usb6009_bulk(nidaq_usb6009 *dev, unsigned char endpoint,
                         int *transferred, unsigned timeout_ms);
 /* Release interface, close, free. */
 void nidaq_usb6009_close(nidaq_usb6009 *dev);
+
+/* ---- Framed command layer (Phase 2) -------------------------------------
+ * Wire format verified from host-usbmon captures of NI-DAQmx driving the
+ * device (artifacts/usb6009-win-vm-daqmx/, tools/frame_trace.py):
+ *
+ *   bulk frame on EP1 OUT/IN = [u16 flags][u16 total][u16 total-4][payload]
+ *   - all fields big-endian; flags observed 0x0001 on framed transfers and
+ *     0x0000 on some IN status frames; total == actual frame length.
+ *   - standard ACK on EP1 IN: 12-byte frame, payload 01 00 00 00 00 02.
+ *
+ * Command payloads used below (payload hex, verbatim templates from the
+ * captures with parameter words marked):
+ *   AO on-demand write, 10 B: 01 0e 02 21 [chan u16] [code u16 BE] 00 00
+ *     observed codes (ao0): 0 V->0xfff7, 1 V->0x0324, 2.5 V->0x07e8,
+ *     5 V->0x0fd9; ao1 at 4 V->0x0c99. Linear fit ao0 ~813.25 codes/V with
+ *     -9.25 offset (per-channel cal differs slightly: exact scaling unknown,
+ *     refine with a loopback measurement).
+ *   AI on-demand read: the captured multi-command template in
+ *     nidaq_usb6009_ai_on_demand_raw(), result = 2 raw bytes on EP2 IN.
+ *   AI timed: preamble + rate config (sample divisor word, 0x2710 = 10000
+ *     for 1 kS/s => 10 MHz timebase) + start 01 13 02 + stop 01 15 02,
+ *     samples streamed raw 16-bit on EP2 IN.
+ */
+
+/* Send a framed command on EP1 OUT and read the ACK on EP1 IN.
+ * payload: command bytes (without the 6-byte frame header).
+ * Returns 0 on success (ACK received), negative on error. */
+int nidaq_usb6009_cmd(nidaq_usb6009 *dev, const uint8_t *payload, size_t len);
+
+/* AO on-demand write of a raw DAC code to channel (0 or 1). */
+int nidaq_usb6009_ao_write_raw(nidaq_usb6009 *dev, unsigned channel, uint16_t code);
+
+/* AO on-demand write in volts via the empirical codes/V model above.
+ * Returns 0 and stores the raw code used if code_out != NULL. */
+int nidaq_usb6009_ao_write(nidaq_usb6009 *dev, unsigned channel,
+                           double volts, uint16_t *code_out);
+
+/* AI on-demand read: replays the captured command template (task config,
+ * convert programming, start/stop, fetch) and returns the raw 16-bit ADC
+ * code read on EP2 IN. Scaling to volts is intentionally NOT implemented:
+ * the observed codes do not yet map to a verified volts conversion
+ * (floating input read ~0xc784..0xc76c at a DAQmx-reported ~1.40 V). */
+int nidaq_usb6009_ai_on_demand_raw(nidaq_usb6009 *dev, uint16_t *code);
+
+/* AI timed acquisition: configure the sample clock (divisor = 24 MHz/rate,
+ * 3-point verified: 24 kHz->1000, 1 kHz->24000, 100 Hz->240000), start,
+ * stream raw 16-bit BE codes from EP2 IN (interleaved channels), stop.
+ * Currently only the captured 2-channel (ai0:1) template is implemented.
+ * max_codes is the buffer capacity in codes; *got receives the number of
+ * codes read. */
+int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
+                               unsigned n_samples, uint16_t *codes,
+                               size_t max_codes, size_t *got);
 
 #ifdef __cplusplus
 }

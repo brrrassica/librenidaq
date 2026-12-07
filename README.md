@@ -15,8 +15,24 @@ Phase 0 is working:
   exact DAQmx call order to `artifacts/abi-trace.log`.
 - AO and AI sequences complete successfully against the shim.
 
-There is **no USB or hardware implementation yet**. The shim returns canned success values so
-we can learn what callers ask for before emulating devices.
+Phase 1 (wire evidence) is complete: full NI-DAQmx-driven USB captures of the USB-6009 in
+`artifacts/usb6009-win-vm-daqmx/` — AO write frames with DAC codes, AI on-demand and timed
+acquisitions, EEPROM/cal-table readback at device open, no firmware download.
+
+Phase 2 (real transport) is working against real hardware with **zero NI code**:
+
+- `src/usb6009.c` implements the verified bulk frame grammar
+  (`[u16 flags][u16 total][u16 total-4][payload]`), AO on-demand writes (exact NI-matching
+  DAC codes: 0 V→`fff7`, 2.5 V→`07e8`), AI on-demand reads (raw ADC codes on EP2), and
+  timed AI acquisitions (u32 divisor = 24 MHz/rate, 2-channel template, 1 kS/s verified live).
+- Set `LIBRENIDAQ_USB=1` to route `DAQmxWriteAnalogF64`/`DAQmxReadAnalogF64` through the
+  real transport; without it the shim stays in canned-success mode.
+- Verified live: `nidaqmx-python` → `libnidaqmx.so` → libusb → USB-6009, AO writes ACKed
+  and AI samples returned (`artifacts/usb6009-win-vm-daqmx/live-*.txt`).
+
+Known honest limitations: AI raw-code→volts scaling not yet verified (raw codes are returned;
+`LIBRENIDAQ_AI_SCALE` applies a manual factor); only the captured 2-channel timed template
+is implemented; AO volts→code model is an empirical fit (±20 codes channel-dependent).
 
 ## Quick start
 

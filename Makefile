@@ -8,6 +8,9 @@ STUB_SO := $(BUILD)/libnidaqmx.so
 VENV ?= /tmp/opencode/qamviz-venv
 PYTHON := $(shell command -v $(VENV)/bin/python 2>/dev/null || command -v python3)
 
+USB6009_SRC := src/usb6009.c
+USB6009_CFLAGS := $(shell pkg-config --cflags --libs libusb-1.0)
+
 .PHONY: all stub build test clean refresh-symbols usb-probe
 
 all: build
@@ -17,9 +20,9 @@ stub:
 
 build: $(STUB_SO)
 
-$(STUB_SO): $(STUB_SRC) stub
+$(STUB_SO): $(STUB_SRC) $(USB6009_SRC) src/usb6009.h stub
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc -o $@ $(STUB_SRC) $(USB6009_SRC) $(USB6009_CFLAGS)
 
 test: build
 	LIBRENIDAQ_LOG=$(CURDIR)/artifacts/abi-trace.log \
