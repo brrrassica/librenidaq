@@ -63,3 +63,5 @@ Useful environment variables:
 
 See [docs/approach.md](docs/approach.md) for the reverse-engineering roadmap and
 [docs/programming.md](docs/programming.md) for C8051F320 programmer options.
+Feature parity with NI-DAQmx (scoped to the USB-6009) and the remaining-round
+plan: [docs/parity.md](docs/parity.md).
