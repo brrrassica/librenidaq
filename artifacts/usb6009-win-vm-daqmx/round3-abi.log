@@ -1,0 +1,12 @@
+[ok] device name: 'Dev1' (expect 'Dev1')
+[ok] product type: 'USB-6009' (expect 'USB-6009')
+[ok] serial number: 50511602 (expect 50511602)
+[ok] is simulated: False (expect False)
+[ok] ai physical chans: 8 (expect 8)
+[ok] ao physical chans: 2 (expect 2)
+[ok] di lines: 12 (expect 12)
+[ok] do lines: 12 (expect 12)
+[ok] first ai chan: 'Dev1/ai0' (expect 'Dev1/ai0')
+[ok] last di line: 'Dev1/port1/line3' (expect 'Dev1/port1/line3')
+[ok] on-demand read via device-reported chan: True (expect True)
+FAILURES: 0

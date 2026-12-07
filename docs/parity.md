@@ -22,7 +22,7 @@ wire facts).
 | AI timed, finite | CfgSampClkTiming(FINITE) + ReadAnalogF64 | yes | **real** in transport, **not routed via ABI** -> round 1 (2-ch template only) | ai.pcapng (1 kHz/100 Hz/24 kHz) | 1 |
 | Read/write layout | fill modes, RelativeTo, OverWrite, auto_start | yes | canned | none needed (shim semantics) | 2 |
 | Attribute layer | Get/Set{Task,Chan,Read,Write,Timing}Attribute | n/a | handful canned | none needed | 2 |
-| Device info | DAQmxGetDev*ProductType/Serial/AIChans/... | n/a | absent (device names canned) | descriptors (enumerate.pcapng) | 3 |
+| Device info | DAQmxGetDev*ProductType/Serial/AIChans/... | n/a | **state** (descriptor-backed facts) | descriptors (enumerate.pcapng, live-probe-output.txt) | 3 done |
 | Error surface | GetErrorString / GetExtendedErrorInfo, NI-style codes | n/a | partial (-5001..-5004) | none needed | 2 |
 | AI timed, 1-channel | CfgSampClkTiming(1 ch) | yes | absent | **no capture** -> needs VM | 4 |
 | AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | absent | **no capture** -> needs VM | 5 |
@@ -53,9 +53,12 @@ wire facts).
   `Get/Set/ResetWriteAttribute` (RelativeTo), real channel count + per-channel
   type + comma-flattened channel names from task state. Live evidence:
   `round2-abi.log`.
-- **Round 3 — device info.** `DAQmxGetDev*` queries answered from USB
-  descriptors + committed enumerate capture (product type, serial, channel
-  counts); device names from the real handle registry.
+- **Round 3 — device info.** ✅ **done**: `DAQmxGetDeviceAttribute` answers
+  ProductType (`USB-6009`), SerialNum (`0x0302BEF2`, from the USB iSerial
+  descriptor), IsSimulated (0 — real hardware), ProductCategory (USBDAQ), and
+  AI/AO/DI/DO physical-channel lists (USB-6009 pin facts) from committed
+  descriptor evidence (`live-probe-output.txt`, `enumerate.pcapng`). Live
+  evidence: `round3-abi.log`.
 - **Rounds 4-9 — need new wire captures** (VM boot + Phase-1 rig): 1-channel
   timed AI, continuous AI, DIO write/read, digital start trigger, counters,
   AO waveform / analog triggers / AI ranges.
