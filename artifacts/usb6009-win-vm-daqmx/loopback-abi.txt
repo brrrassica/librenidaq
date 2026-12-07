@@ -1,0 +1,5 @@
+ao=0.00V rc=0 ai mean=+0.0171V over 8 reads (err=+0.0171V)
+ao=1.00V rc=0 ai mean=+1.0049V over 8 reads (err=+0.0049V)
+ao=2.50V rc=0 ai mean=+2.5008V over 8 reads (err=+0.0008V)
+ao=4.00V rc=0 ai mean=+3.9987V over 8 reads (err=-0.0013V)
+ao=5.00V rc=0 ai mean=+5.0021V over 8 reads (err=+0.0021V)

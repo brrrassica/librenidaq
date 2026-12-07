@@ -29,10 +29,13 @@ Phase 2 (real transport) is working against real hardware with **zero NI code**:
   real transport; without it the shim stays in canned-success mode.
 - Verified live: `nidaqmx-python` → `libnidaqmx.so` → libusb → USB-6009, AO writes ACKed
   and AI samples returned (`artifacts/usb6009-win-vm-daqmx/live-*.txt`).
+- AI volts conversion loopback-verified: ao0→ai0 jumper sweep, linear fit
+  (max deviation 6.4 mV on ai0); `DAQmxReadAnalogF64` returns volts by default
+  (`artifacts/usb6009-win-vm-daqmx/loopback-sweep.txt`, `loopback-abi.txt`).
 
-Known honest limitations: AI raw-code→volts scaling not yet verified (raw codes are returned;
-`LIBRENIDAQ_AI_SCALE` applies a manual factor); only the captured 2-channel timed template
-is implemented; AO volts→code model is an empirical fit (±20 codes channel-dependent).
+Known honest limitations: the AI volts fit is verified on ai0/on-demand only; only the
+captured 2-channel timed template is implemented; AO volts→code model is an empirical fit
+(±20 codes channel-dependent).
 
 ## Quick start
 

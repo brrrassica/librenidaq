@@ -100,6 +100,12 @@ int nidaq_usb6009_ao_write(nidaq_usb6009 *dev, unsigned channel,
  * (floating input read ~0xc784..0xc76c at a DAQmx-reported ~1.40 V). */
 int nidaq_usb6009_ai_on_demand_raw(nidaq_usb6009 *dev, uint16_t *code);
 
+/* AI on-demand read -> volts, using the empirical ao0->ai0 loopback fit
+ * (artifacts/usb6009-win-vm-daqmx/loopback-sweep.txt, 11 points 0..5 V,
+ * max deviation 6.4 mV). Valid for the captured on-demand template on
+ * ai0; other channels/ranges were not loopback-verified. */
+int nidaq_usb6009_ai_on_demand_volts(nidaq_usb6009 *dev, double *volts);
+
 /* AI timed acquisition: configure the sample clock (divisor = 24 MHz/rate,
  * 3-point verified: 24 kHz->1000, 1 kHz->24000, 100 Hz->240000), start,
  * stream raw 16-bit BE codes from EP2 IN (interleaved channels), stop.

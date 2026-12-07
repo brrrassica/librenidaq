@@ -267,14 +267,19 @@ SPECIAL = {
             return -5002;  /* librenidaq: USB-6009 not available */
         }
         /* On-demand reads: one captured command template per sample.
-         * HONEST LIMITATION: the raw ADC code -> volts conversion is not
-         * verified yet; values are returned as raw codes unless
-         * LIBRENIDAQ_AI_SCALE is set (documented in artifacts README). */
-        double scale = 1.0;
+         * Conversion: empirical ao0->ai0 loopback fit (see
+         * docs/phase2-transport.md, loopback-sweep.txt). Set
+         * LIBRENIDAQ_AI_RAW=1 to bypass it and return raw ADC codes,
+         * or LIBRENIDAQ_AI_SCALE to replace the slope. */
+        double slope = 1571.227;
+        double intercept = -16677.86;
+        int raw_mode = 0;
         const char *s = getenv("LIBRENIDAQ_AI_SCALE");
         if (s != NULL) {
-            scale = strtod(s, NULL);
+            slope = strtod(s, NULL);
         }
+        s = getenv("LIBRENIDAQ_AI_RAW");
+        raw_mode = s != NULL && s[0] == '1';
         uint32_t want = samples_per_channel < 0
             ? array_size : (uint32_t)samples_per_channel;
         if (want > array_size) {
@@ -286,7 +291,9 @@ SPECIAL = {
             if (nidaq_usb6009_ai_on_demand_raw(dev, &code) != 0) {
                 break;
             }
-            data[n] = (double)(int16_t)code * scale;
+            data[n] = raw_mode
+                ? (double)(int16_t)code
+                : ((double)(int16_t)code - intercept) / slope;
         }
         if (read != NULL) {
             *read = (int32_t)n;

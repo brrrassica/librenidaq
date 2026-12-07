@@ -71,6 +71,13 @@ int main(void)
     rc2 = nidaq_usb6009_ai_on_demand_raw(dev, &adc);
     printf("ai_on_demand_raw rc=%d code=0x%04x\n", rc2, adc);
     if (rc2 == 0) {
+        double volts = 0;
+        if (nidaq_usb6009_ai_on_demand_volts(dev, &volts) == 0) {
+            printf("ai_on_demand_volts rc=0 %.4f V (empirical loopback fit)\n",
+                   volts);
+        }
+    }
+    if (rc2 == 0) {
         uint16_t stream[400];
         size_t got = 0;
         /* 10 MHz/10000 = 1 kS/s... actually divisor = 24 MHz/rate -> rate 1000,
