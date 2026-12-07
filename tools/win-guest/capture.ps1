@@ -1,26 +1,31 @@
-# Phase 1 evidence capture: run tshark on every USBPcap interface while a
-# daqmx_driver.py phase executes. Outputs pcapng + driver log per phase.
+# Phase 1 evidence capture: run USBPcapCMD on every \\.\USBPcapN device while a
+# daqmx_driver.py phase executes. No Npcap/tshark needed on the guest.
+# Analysis happens on the Linux host with tshark.
 #
-# Usage: powershell -File capture.ps1 -Phase <enumerate|reset|ao|ai|all>
+# Usage: powershell -ExecutionPolicy Bypass -File capture.ps1 -Phase <name>
 param(
     [string]$Phase = "all",
     [string]$OutDir = "C:\Users\sales\captures"
 )
 $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$tshark = 'C:\Program Files\Wireshark\tshark.exe'
+$upc = 'C:\Program Files\USBPcap\USBPcapCMD.exe'
 $driver = Join-Path $PSScriptRoot 'daqmx_driver.py'
 
-$devs = (& $tshark -D 2>$null) | Where-Object { $_ -match 'USBPcap(\d+)' }
-if (-not $devs) { Write-Output "NO-USBPCAP-IFACES"; exit 2 }
-Write-Output ("USBPCAP-IFACES: " + ($devs -join " | "))
+# Discover active USBPcap capture devices (filter attaches at boot).
+$ifaces = @()
+for ($n = 0; $n -lt 16; $n++) {
+    $dev = "\\.\USBPcap$n"
+    if (Test-Path -LiteralPath $dev) { $ifaces += $n }
+}
+if ($ifaces.Count -eq 0) { Write-Output "NO-USBPCAP-IFACES"; exit 2 }
+Write-Output ("USBPCAP-IFACES: " + ($ifaces -join ","))
 
 $procs = @()
-foreach ($d in $devs) {
-    if ($d -match 'USBPcap(\d+)') { $n = $Matches[1] } else { continue }
-    $out = Join-Path $OutDir ("{0}_usbpcap{1}.pcapng" -f $Phase, $n)
-    $arg  = "-i \\.\USBPcap$n -w `"$out`" -a duration:180"
-    $p = Start-Process -FilePath $tshark -ArgumentList $arg -PassThru -WindowStyle Hidden
+foreach ($n in $ifaces) {
+    $out = Join-Path $OutDir ("{0}_usbpcap{1}.pcap" -f $Phase, $n)
+    $arg = "-d \\.\USBPcap$n -o `"$out`" -s 65535"
+    $p = Start-Process -FilePath $upc -ArgumentList $arg -PassThru -WindowStyle Hidden
     $procs += $p
     Write-Output ("CAPTURE-START usbpcap{0} pid={1} -> {2}" -f $n, $p.Id, $out)
 }
@@ -32,5 +37,6 @@ Write-Output "DRIVER-DONE"
 
 Start-Sleep 3
 foreach ($p in $procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {} }
+Start-Sleep 1
 Write-Output "CAPTURE-STOP"
 Get-ChildItem $OutDir -Filter "$Phase*" | ForEach-Object { Write-Output ("ARTIFACT {0} {1}" -f $_.Length, $_.Name) }
