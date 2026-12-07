@@ -13,6 +13,105 @@
 static char last_created_chan[256] = "Dev1/ao0";
 static int32_t last_created_chan_type = 10102;  /* ChannelType.ANALOG_OUTPUT */
 
+/* ---- Task state machine (docs/parity.md round 1) -------------------------
+ * Real per-task state: channels, sample-clock timing, started flag. Task
+ * handles are unique ('LRNI' base + slot index) instead of one sentinel. */
+#define LR_MAX_TASKS 8
+#define LR_MAX_CHANS 8
+#define LR_CHAN_LEN 16
+#define LR_TASK_BASE 0x4C524E49UL  /* 'LRNI' */
+
+typedef struct {
+    int used;
+    int started;
+    char ai_chans[LR_MAX_CHANS][LR_CHAN_LEN];  /* short names: "ai0", ... */
+    uint32_t n_ai;
+    char ao_chans[LR_MAX_CHANS][LR_CHAN_LEN];
+    uint32_t n_ao;
+    int timing_set;             /* DAQmxCfgSampClkTiming seen */
+    double rate;
+    int32_t active_edge;
+    int32_t sample_mode;        /* 10178 finite, 10123 continuous */
+    uint64_t samps_per_chan;
+} lr_task;
+
+static lr_task lr_tasks[LR_MAX_TASKS];
+
+static lr_task *task_lookup(void *task)
+{
+    uintptr_t v = (uintptr_t)task;
+    if (v < LR_TASK_BASE || v >= LR_TASK_BASE + LR_MAX_TASKS) {
+        return NULL;
+    }
+    lr_task *ts = &lr_tasks[v - LR_TASK_BASE];
+    return ts->used ? ts : NULL;
+}
+
+/* Physical channel "Dev1/ai3" -> "ai3". */
+static void chan_short_name(const char *physical, char *out, size_t outlen)
+{
+    const char *slash = physical != NULL ? strrchr(physical, '/') : NULL;
+    snprintf(out, outlen, "%s", slash != NULL ? slash + 1
+                                              : (physical ? physical : ""));
+}
+
+/* Trailing numeric index of names like "ai3", or -1. */
+static int chan_index(const char *chan)
+{
+    size_t n = chan != NULL ? strlen(chan) : 0;
+    while (n > 0 && chan[n - 1] >= '0' && chan[n - 1] <= '9') {
+        n--;
+    }
+    if (n == 0 || chan[n] == '\0') {
+        return -1;
+    }
+    return atoi(chan + n);
+}
+
+/* Comma-separated physical channel list -> short-name entries. */
+static void task_add_chan(const char *physical,
+                          char chans[][LR_CHAN_LEN], uint32_t *count)
+{
+    char copy[256];
+    char *tok;
+    if (physical == NULL) {
+        return;
+    }
+    snprintf(copy, sizeof(copy), "%s", physical);
+    for (tok = strtok(copy, ","); tok != NULL && *count < LR_MAX_CHANS;
+         tok = strtok(NULL, ",")) {
+        while (*tok == ' ') {
+            tok++;
+        }
+        chan_short_name(tok, chans[(*count)++], LR_CHAN_LEN);
+    }
+}
+
+/* Empirical ai0 loopback fit (docs/phase2-transport.md). LIBRENIDAQ_AI_RAW=1
+ * returns raw codes; LIBRENIDAQ_AI_SCALE overrides the slope. */
+static double lr_ai_code_to_volts(int16_t code)
+{
+    double slope = 1571.227;
+    double intercept = -16677.86;
+    const char *s = getenv("LIBRENIDAQ_AI_SCALE");
+    if (s != NULL) {
+        slope = strtod(s, NULL);
+    }
+    s = getenv("LIBRENIDAQ_AI_RAW");
+    if (s != NULL && s[0] == '1') {
+        return (double)code;
+    }
+    return ((double)code - intercept) / slope;
+}
+
+/* Timed AI runs only against the captured 2-channel finite template. */
+static int lr_timed_template_ok(const lr_task *ts)
+{
+    return ts->n_ai == 2
+        && strcmp(ts->ai_chans[0], "ai0") == 0
+        && strcmp(ts->ai_chans[1], "ai1") == 0;
+}
+
 /* ---- Optional real transport (Phase 2), enabled by LIBRENIDAQ_USB=1 ------
  * Routes AO/AI calls through the clean-room libusb layer in usb6009.c using
  * the framed command templates verified in artifacts/usb6009-win-vm-daqmx. */
@@ -216,13 +315,17 @@ EXPORT int32_t DAQmxCfgSampClkTiming(
     void *task, const char *source, double rate, int32_t active_edge,
     int32_t sample_mode, uint64_t samples_per_channel)
 {
-    (void)task;
     (void)source;
-    (void)rate;
-    (void)active_edge;
-    (void)sample_mode;
-    (void)samples_per_channel;
     log_call("DAQmxCfgSampClkTiming");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    ts->timing_set = 1;
+    ts->rate = rate;
+    ts->active_edge = active_edge;
+    ts->sample_mode = sample_mode;
+    ts->samps_per_chan = samples_per_channel;
     return 0;
 }
 EXPORT int32_t DAQmxCfgTimeStartTrig(void)
@@ -247,8 +350,13 @@ EXPORT int32_t DAQmxCfgWatchdogDOExpirStates(void)
 }
 EXPORT int32_t DAQmxClearTask(void *task)
 {
-    (void)task;
     log_call("DAQmxClearTask");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    ts->used = 0;
+    ts->started = 0;
     return 0;
 }
 EXPORT int32_t DAQmxClearTEDS(void)
@@ -445,17 +553,20 @@ EXPORT int32_t DAQmxCreateAIVoltageChan(
     void *task, const char *physical_channel, const char *name,
     double min_val, double max_val, int32_t units, const char *scale)
 {
-    (void)task;
-    if (physical_channel != NULL) {
-        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
-    }
-    last_created_chan_type = 10100;  /* ChannelType.ANALOG_INPUT */
     (void)name;
     (void)min_val;
     (void)max_val;
     (void)units;
     (void)scale;
     log_call("DAQmxCreateAIVoltageChan");
+    lr_task *ts = task_lookup(task);
+    if (ts != NULL) {
+        task_add_chan(physical_channel, ts->ai_chans, &ts->n_ai);
+    }
+    if (physical_channel != NULL) {
+        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
+    }
+    last_created_chan_type = 10100;  /* ChannelType.ANALOG_INPUT */
     return 0;
 }
 EXPORT int32_t DAQmxCreateAIVoltageChanWithExcit(void)
@@ -482,17 +593,20 @@ EXPORT int32_t DAQmxCreateAOVoltageChan(
     void *task, const char *physical_channel, const char *name,
     double min_val, double max_val, int32_t units, const char *scale)
 {
-    (void)task;
-    if (physical_channel != NULL) {
-        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
-    }
-    last_created_chan_type = 10102;  /* ChannelType.ANALOG_OUTPUT */
     (void)name;
     (void)min_val;
     (void)max_val;
     (void)units;
     (void)scale;
     log_call("DAQmxCreateAOVoltageChan");
+    lr_task *ts = task_lookup(task);
+    if (ts != NULL) {
+        task_add_chan(physical_channel, ts->ao_chans, &ts->n_ao);
+    }
+    if (physical_channel != NULL) {
+        snprintf(last_created_chan, sizeof(last_created_chan), "%s", physical_channel);
+    }
+    last_created_chan_type = 10102;  /* ChannelType.ANALOG_OUTPUT */
     return 0;
 }
 EXPORT int32_t DAQmxCreateCIAngEncoderChan(void)
@@ -619,10 +733,18 @@ EXPORT int32_t DAQmxCreateTask(const char *name, void **task)
 {
     (void)name;
     log_call("DAQmxCreateTask");
-    if (task != NULL) {
-        *task = (void *)0x4C524E49UL;  /* 'LRNI' sentinel */
+    if (task == NULL) {
+        return -5001;  /* librenidaq: bad arguments */
     }
-    return 0;
+    for (int i = 0; i < LR_MAX_TASKS; i++) {
+        if (!lr_tasks[i].used) {
+            memset(&lr_tasks[i], 0, sizeof(lr_tasks[i]));
+            lr_tasks[i].used = 1;
+            *task = (void *)(LR_TASK_BASE + (unsigned)i);
+            return 0;
+        }
+    }
+    return -5001;  /* librenidaq: task table full */
 }
 EXPORT int32_t DAQmxCreateTEDSAIAccelChan(void)
 {
@@ -839,6 +961,8 @@ EXPORT int32_t DAQmxGetErrorString(
     case -5002: msg = "librenidaq: USB-6009 not available (set LIBRENIDAQ_USB=1, check cabling/VMware passthrough)"; break;
     case -5003: msg = "librenidaq: AO transport error (framed write failed)"; break;
     case -5004: msg = "librenidaq: AI transport error (framed read failed)"; break;
+    case -5005: msg = "librenidaq: timed AI needs the captured 2-channel (ai0,ai1) finite template; other channel sets / continuous mode are not captured yet"; break;
+    case -5006: msg = "librenidaq: hardware-timed AO waveform not implemented (no capture evidence)"; break;
     default: break;
     }
     return write_error_string(buffer, buffer_size, msg);
@@ -895,6 +1019,21 @@ EXPORT int32_t DAQmxGetReadAttribute(
         va_start(args, value);
         buffer_size = va_arg(args, int);
         va_end(args);
+        /* Real channel list from the task state (comma-joined AI channels);
+         * nidaqmx sizes its read arrays from this. */
+        lr_task *ts = task_lookup(task);
+        char joined[LR_MAX_CHANS * LR_CHAN_LEN];
+        if (ts != NULL && ts->n_ai > 0) {
+            joined[0] = '\0';
+            for (uint32_t i = 0; i < ts->n_ai; i++) {
+                if (i > 0) {
+                    strncat(joined, ",", sizeof(joined) - strlen(joined) - 1);
+                }
+                strncat(joined, ts->ai_chans[i],
+                        sizeof(joined) - strlen(joined) - 1);
+            }
+            return write_string_attribute((char *)value, buffer_size, joined);
+        }
         return write_string_attribute((char *)value, buffer_size, last_created_chan);
     }
     return default_rc();
@@ -1062,25 +1201,53 @@ EXPORT int32_t DAQmxReadAnalogF64(
     (void)fill_mode;
     (void)reserved;
     log_call("DAQmxReadAnalogF64");
+    lr_task *ts = task_lookup(task);
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
         if (dev == NULL) {
             return -5002;  /* librenidaq: USB-6009 not available */
         }
-        /* On-demand reads: one captured command template per sample.
-         * Conversion: empirical ao0->ai0 loopback fit (see
-         * docs/phase2-transport.md, loopback-sweep.txt). Set
-         * LIBRENIDAQ_AI_RAW=1 to bypass it and return raw ADC codes,
-         * or LIBRENIDAQ_AI_SCALE to replace the slope. */
-        double slope = 1571.227;
-        double intercept = -16677.86;
-        int raw_mode = 0;
-        const char *s = getenv("LIBRENIDAQ_AI_SCALE");
-        if (s != NULL) {
-            slope = strtod(s, NULL);
+        if (ts != NULL && ts->n_ai > 0 && ts->timing_set
+            && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
+            /* Timed acquisition: only the captured 2-channel (ai0:ai1)
+             * finite template exists (docs/parity.md rounds 4-5); other
+             * channel sets and continuous mode are honest errors. */
+            if (ts->sample_mode != 10178 || !lr_timed_template_ok(ts)) {
+                return -5005;
+            }
+            uint32_t want = samples_per_channel < 0
+                ? (uint32_t)ts->samps_per_chan : (uint32_t)samples_per_channel;
+            if ((size_t)want * 2 > array_size) {
+                want = (uint32_t)(array_size / 2);
+            }
+            uint16_t *codes = malloc(sizeof(uint16_t) * (size_t)want * 2);
+            if (codes == NULL) {
+                return -5001;
+            }
+            size_t got = 0;
+            int rc = nidaq_usb6009_ai_timed_raw(dev, (unsigned)ts->rate, want,
+                                                codes, (size_t)want * 2, &got);
+            uint32_t samples = (uint32_t)(got / 2);
+            for (uint32_t i = 0; i < samples; i++) {
+                for (unsigned c = 0; c < 2; c++) {
+                    double v = lr_ai_code_to_volts((int16_t)codes[i * 2 + c]);
+                    if (fill_mode == 0) {  /* GroupByChannel */
+                        data[(size_t)c * want + i] = v;
+                    } else {               /* GroupByScanNumber */
+                        data[(size_t)i * 2 + c] = v;
+                    }
+                }
+            }
+            free(codes);
+            if (read != NULL) {
+                *read = (int32_t)samples;
+            }
+            if (rc != 0 || samples == 0) {
+                return -5004;  /* librenidaq: AI transport error */
+            }
+            return samples == want ? 0 : (int32_t)samples;  /* partial */
         }
-        s = getenv("LIBRENIDAQ_AI_RAW");
-        raw_mode = s != NULL && s[0] == '1';
+        /* On-demand reads: one captured command template per sample. */
         uint32_t want = samples_per_channel < 0
             ? array_size : (uint32_t)samples_per_channel;
         if (want > array_size) {
@@ -1092,9 +1259,7 @@ EXPORT int32_t DAQmxReadAnalogF64(
             if (nidaq_usb6009_ai_on_demand_raw(dev, &code) != 0) {
                 break;
             }
-            data[n] = raw_mode
-                ? (double)(int16_t)code
-                : ((double)(int16_t)code - intercept) / slope;
+            data[n] = lr_ai_code_to_volts((int16_t)code);
         }
         if (read != NULL) {
             *read = (int32_t)n;
@@ -1116,10 +1281,31 @@ EXPORT int32_t DAQmxReadAnalogF64(
     }
     return 0;
 }
-EXPORT int32_t DAQmxReadAnalogScalarF64(void)
+EXPORT int32_t DAQmxReadAnalogScalarF64(
+    void *task, double timeout, double *value, uint32_t *reserved)
 {
+    (void)task;
+    (void)timeout;
+    (void)reserved;
     log_call("DAQmxReadAnalogScalarF64");
-    return default_rc();
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;  /* librenidaq: USB-6009 not available */
+        }
+        uint16_t code = 0;
+        if (nidaq_usb6009_ai_on_demand_raw(dev, &code) != 0) {
+            return -5004;  /* librenidaq: AI transport error */
+        }
+        if (value != NULL) {
+            *value = lr_ai_code_to_volts((int16_t)code);
+        }
+        return 0;
+    }
+    if (value != NULL) {
+        *value = 0.0;
+    }
+    return 0;
 }
 EXPORT int32_t DAQmxReadBinaryI16(void)
 {
@@ -1493,20 +1679,47 @@ EXPORT int32_t DAQmxStartNewFile(void)
 }
 EXPORT int32_t DAQmxStartTask(void *task)
 {
-    (void)task;
     log_call("DAQmxStartTask");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    ts->started = 1;
     return 0;
 }
 EXPORT int32_t DAQmxStopTask(void *task)
 {
-    (void)task;
     log_call("DAQmxStopTask");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    ts->started = 0;
     return 0;
 }
-EXPORT int32_t DAQmxTaskControl(void)
+EXPORT int32_t DAQmxTaskControl(void *task, int32_t action)
 {
     log_call("DAQmxTaskControl");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    switch (action) {
+    case 0:  /* TaskMode.TASK_START */
+        ts->started = 1;
+        return 0;
+    case 1:  /* TaskMode.TASK_STOP */
+    case 6:  /* TaskMode.TASK_ABORT */
+        ts->started = 0;
+        return 0;
+    case 2:  /* TASK_VERIFY */
+    case 3:  /* TASK_COMMIT */
+    case 4:  /* TASK_RESERVE */
+    case 5:  /* TASK_UNRESERVE */
+        return 0;
+    default:
+        return -5001;
+    }
 }
 EXPORT int32_t DAQmxTristateOutputTerm(void)
 {
@@ -1523,23 +1736,43 @@ EXPORT int32_t DAQmxWaitForValidTimestamp(void)
     log_call("DAQmxWaitForValidTimestamp");
     return default_rc();
 }
-EXPORT int32_t DAQmxWaitUntilTaskDone(void)
+EXPORT int32_t DAQmxWaitUntilTaskDone(void *task, double time_to_wait)
 {
+    (void)time_to_wait;
     log_call("DAQmxWaitUntilTaskDone");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL) {
+        return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    /* Reads/writes through the transport are synchronous, so a task that was
+     * driven to completion is done by the time this is called. */
+    return 0;
 }
 EXPORT int32_t DAQmxWriteAnalogF64(
     void *task, int32_t samples_per_channel, uint32_t auto_start,
     double timeout, int32_t data_layout, const double *data,
     int32_t *written, uint32_t *reserved)
 {
-    (void)task;
     (void)auto_start;
     (void)timeout;
-    (void)data_layout;
     (void)reserved;
     log_call("DAQmxWriteAnalogF64");
+    lr_task *ts = task_lookup(task);
+    unsigned ao_chan = 0;
+    uint32_t n_ao = 1;
+    if (ts != NULL && ts->n_ao > 0) {
+        int idx = chan_index(ts->ao_chans[0]);
+        ao_chan = idx < 0 ? 0u : (unsigned)idx;
+        n_ao = ts->n_ao;
+    }
     if (usb_mode()) {
+        if (ts != NULL && ts->timing_set
+            && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
+            /* Hardware-timed AO waveform: the wire sequence was never
+             * captured (docs/parity.md round 9) -- honest refusal rather
+             * than a silently wrong software-timed write. */
+            return -5006;
+        }
         if (data == NULL || samples_per_channel <= 0) {
             return -5001;  /* librenidaq: bad arguments */
         }
@@ -1547,10 +1780,26 @@ EXPORT int32_t DAQmxWriteAnalogF64(
         if (dev == NULL) {
             return -5002;  /* librenidaq: USB-6009 not available */
         }
-        /* On-demand single-sample writes per captured frame template. */
         int32_t w = 0;
+        if (n_ao >= 2) {
+            for (int32_t i = 0; i < samples_per_channel; i++) {
+                for (uint32_t c = 0; c < n_ao && c < 2; c++) {
+                    double v = data_layout == 0
+                        ? data[(size_t)c * samples_per_channel + i]
+                        : data[(size_t)i * n_ao + c];
+                    if (nidaq_usb6009_ao_write(dev, c, v, NULL) != 0) {
+                        return -5003;  /* librenidaq: AO transport error */
+                    }
+                }
+                w++;
+            }
+            if (written != NULL) {
+                *written = w;
+            }
+            return 0;
+        }
         for (int32_t i = 0; i < samples_per_channel; i++) {
-            int rc = nidaq_usb6009_ao_write(dev, 0, data[i], NULL);
+            int rc = nidaq_usb6009_ao_write(dev, ao_chan, data[i], NULL);
             if (rc != 0) {
                 return -5003;  /* librenidaq: AO transport error */
             }
@@ -1566,10 +1815,35 @@ EXPORT int32_t DAQmxWriteAnalogF64(
     }
     return 0;
 }
-EXPORT int32_t DAQmxWriteAnalogScalarF64(void)
+EXPORT int32_t DAQmxWriteAnalogScalarF64(
+    void *task, uint32_t auto_start, double value, double timeout,
+    uint32_t *reserved)
 {
+    (void)auto_start;
+    (void)timeout;
+    (void)reserved;
     log_call("DAQmxWriteAnalogScalarF64");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    unsigned ao_chan = 0;
+    if (ts != NULL && ts->n_ao > 0) {
+        int idx = chan_index(ts->ao_chans[0]);
+        ao_chan = idx < 0 ? 0u : (unsigned)idx;
+        if (ts->timing_set
+            && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
+            return -5006;  /* hardware-timed AO: no capture evidence yet */
+        }
+    }
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;  /* librenidaq: USB-6009 not available */
+        }
+        if (nidaq_usb6009_ao_write(dev, ao_chan, value, NULL) != 0) {
+            return -5003;  /* librenidaq: AO transport error */
+        }
+        return 0;
+    }
+    return 0;
 }
 EXPORT int32_t DAQmxWriteBinaryI16(void)
 {
