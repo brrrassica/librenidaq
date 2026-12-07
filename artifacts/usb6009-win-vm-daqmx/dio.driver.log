@@ -1,0 +1,32 @@
+[14:28:32.126] PHASE dio BEGIN
+[14:28:32.374] OK   add_do port0/line0:3 = DOChannel(name=Dev1/port0/line0...)
+[14:28:32.432] ERR  write_do [True, True, True, True]: DaqWriteError: Write cannot be performed when the auto start input to DAQmx Write is false, task is not running, and timing for the task is not configured or Timing Type is set to On Demand.
+
+Set auto start to true, start the task, or configure timing and specify Timing Type other than On Demand.
+
+Task Name: _unnamedTask<0>
+
+Status Code: -200846
+[14:28:32.632] ERR  write_do [False, False, False, False]: DaqWriteError: Write cannot be performed when the auto start input to DAQmx Write is false, task is not running, and timing for the task is not configured or Timing Type is set to On Demand.
+
+Set auto start to true, start the task, or configure timing and specify Timing Type other than On Demand.
+
+Task Name: _unnamedTask<0>
+
+Status Code: -200846
+[14:28:32.833] ERR  write_do [True, False, True, False]: DaqWriteError: Write cannot be performed when the auto start input to DAQmx Write is false, task is not running, and timing for the task is not configured or Timing Type is set to On Demand.
+
+Set auto start to true, start the task, or configure timing and specify Timing Type other than On Demand.
+
+Task Name: _unnamedTask<0>
+
+Status Code: -200846
+[14:28:33.037] OK   add_do port0 = DOChannel(name=Dev1/port0)
+[14:28:33.052] OK   write_do port0 0xf = 1
+[14:28:33.257] OK   write_do port0 0x0 = 1
+[14:28:33.459] OK   write_do port0 0xaa = 1
+[14:28:33.665] OK   add_di port0/line0:3 = DIChannel(name=Dev1/port0/line0...)
+[14:28:33.669] OK   read_di = 15
+[14:28:33.871] OK   add_di port0/line0 = DIChannel(name=Dev1/port0/line0)
+[14:28:33.873] OK   read_di line0 = True
+[14:28:33.873] PHASE dio END

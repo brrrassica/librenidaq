@@ -25,7 +25,7 @@ wire facts).
 | Device info | DAQmxGetDev*ProductType/Serial/AIChans/... | n/a | **state** (descriptor-backed facts) | descriptors (enumerate.pcapng, live-probe-output.txt) | 3 done |
 | Error surface | GetErrorString / GetExtendedErrorInfo, NI-style codes | n/a | partial (-5001..-5004) | none needed | 2 |
 | AI timed, 1-channel | CfgSampClkTiming(1 ch) | yes | **real** (ai0/ai1 selector to the wire) | ai1ch.pcapng, round4-abi.log | 4 done |
-| AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | absent | aicont.pcapng (captured) | 5 |
+| AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | **real** (800-B chunks, FIFO credit, captured teardown) | aicont.pcapng, cont-run.pcapng, round5-abi.log | 5 done |
 | DIO write | CreateDOChan + WriteDigitalLines | yes (12 lines) | absent | **no capture** -> needs VM | 6 |
 | DIO read | CreateDIChan + ReadDigitalLines | yes | absent | **no capture** -> needs VM | 6 |
 | Digital start trigger | CfgDigEdgeStartTrig | yes | absent | **no capture** -> needs VM | 7 |
@@ -73,10 +73,21 @@ wire facts).
   fillMode=1, honest -5005 refusals for 3-ch and continuous).
   Flow evidence: `timed-step-success.pcapng` (standalone probe),
   `live-timed-lib.pcapng` (library through the full ABI path).
-- **Rounds 5-9**: continuous AI (aicont.pcapng captured, grammar known),
-  DIO write/read (dio.pcapng captured, creation preamble known) — both have
-  capture evidence and are next. Digital start trigger, counters, AO
-  waveform / analog triggers / AI ranges still need new captures (VM).
+- **Round 5 — continuous AI.** ✅ **done**: the captured continuous grammar
+  (aicont.pcapng) implemented end-to-end: config chain identical to finite
+  except acquisition-mode word (P4 byte 7 = 02) and sample count (P6 = 0);
+  arm budget 0x7fffffff; first FIFO credit `00 11 02 03` right after Q4,
+  one per consumed 800-byte EP2 chunk
+  (0x7fffffff - (i+1)*800, no ACK); status polls run during streaming;
+  captured teardown 01 0b/01 0c/01 0c 02 03/01 0d. Shim: continuous branch
+  in DAQmxReadAnalogF64 (lazy start, whole-chunk reads, StopTask/ClearTask/
+  TaskControl run the teardown). Live evidence: `round5-abi.log`
+  (3x1000 successive reads stable at ~+0.017 V, ai1 ~1.404 V selector
+  honored, 2-ch regression, read() auto-start, 3-ch refused -5005),
+  `cont-run.pcapng` (usbmon of the live run).
+- **Rounds 6-9**: DIO write/read (dio.pcapng captured, creation preamble
+  known) is next. Digital start trigger, counters, AO waveform / analog
+  triggers / AI ranges still need new captures (VM).
 
 ## Current live-verified status
 
@@ -87,3 +98,5 @@ wire facts).
   24 MHz/rate verified at 3 rates.
 - AI timed 1-ch finite (ai0/ai1): round 4 — NI poll-flow transport, 9 live
   acquisitions clean (`round4-abi.log`).
+- AI timed continuous: round 5 — 800-B chunk streaming with FIFO credits,
+  persistent sessions, captured teardown (`round5-abi.log`).

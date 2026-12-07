@@ -1,0 +1,8 @@
+[ok] cont ai0 1ch 1kS/s: 3x1000 reads ns=[1000, 1000, 1000]
+[ok] cont ai0 means ~0 V, stable across reads means=['+0.0168', '+0.0176', '+0.0176']
+[ok] cont ai1 1ch 1kS/s x500 ~1.4 V n=500 mean=+1.4045 V
+[ok] cont 2ch ai0:1 x500 chans=2 n0=500
+[ok] cont 2ch ai1 mean ~1.4 V (matches 1ch within 0.5 V) ai1=+1.4048 V
+[ok] cont auto-start via read() n=200
+[ok] 3-ch continuous refused with -5005 code=-5005
+FAILURES: 0

@@ -46,6 +46,12 @@ SPECIAL = {
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
+            nidaq_usb6009_ai_cont_stop(dev);
+        }
+    }
     ts->used = 0;
     ts->started = 0;
     return 0;
@@ -606,16 +612,71 @@ SPECIAL = {
         }
         if (ts != NULL && ts->n_ai > 0 && ts->timing_set
             && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
-            /* Timed acquisition: captured finite templates are 1-channel
-             * (ai0 or ai1, ai1ch.pcapng) and 2-channel (ai0:ai1, ai.pcapng);
-             * other channel sets and continuous mode are honest errors. */
-            if (ts->sample_mode != 10178 || !lr_timed_template_ok(ts)) {
+            /* Timed acquisition: captured templates are 1-channel (ai0 or
+             * ai1, ai1ch.pcapng) and 2-channel (ai0:ai1, ai.pcapng), finite
+             * and continuous (aicont.pcapng); other channel sets are
+             * honest errors. */
+            if (!lr_timed_template_ok(ts)) {
                 return -5005;
             }
             unsigned n_chan = ts->n_ai;
             unsigned chan_lo = 0;
             if (n_chan == 1) {
                 chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+            }
+            if (ts->sample_mode == 10123) {
+                /* Continuous (aicont.pcapng): stream 800-byte EP2 chunks
+                 * until the requested samples are filled. Lazily starts
+                 * the session if StartTask hasn't armed it yet; StopTask/
+                 * ClearTask run the captured teardown. */
+                uint32_t want = samples_per_channel < 0
+                    ? 1000u : (uint32_t)samples_per_channel;
+                if ((size_t)want * n_chan > array_size) {
+                    want = (uint32_t)(array_size / n_chan);
+                }
+                if (want == 0) {
+                    return -5001;
+                }
+                if (!nidaq_usb6009_cont_active(dev)) {
+                    int src = nidaq_usb6009_ai_cont_start(
+                        dev, (unsigned)ts->rate, n_chan, chan_lo);
+                    if (src != 0) {
+                        return src == -6 ? -5004
+                                         : (src == -2 ? -5005 : -5003);
+                    }
+                }
+                /* Whole-chunk granularity: round the code budget up to
+                 * 400 codes (800 bytes / 2). */
+                size_t need = ((size_t)want * n_chan + 399u) / 400u * 400u;
+                uint16_t *codes = malloc(sizeof(uint16_t) * need);
+                if (codes == NULL) {
+                    return -5001;
+                }
+                size_t got = 0;
+                int rc = nidaq_usb6009_ai_cont_read(dev, codes, need, &got);
+                uint32_t samples = (uint32_t)(got / n_chan);
+                if (samples > want) {
+                    samples = want;  /* chunk rounding overshoot */
+                }
+                for (uint32_t i = 0; i < samples; i++) {
+                    for (unsigned c = 0; c < n_chan; c++) {
+                        double v = lr_ai_code_to_volts(
+                            (int16_t)codes[i * n_chan + c]);
+                        if (fill_mode == 0) {  /* GroupByChannel */
+                            data[(size_t)c * want + i] = v;
+                        } else {               /* GroupByScanNumber */
+                            data[(size_t)i * n_chan + c] = v;
+                        }
+                    }
+                }
+                free(codes);
+                if (read != NULL) {
+                    *read = (int32_t)samples;
+                }
+                if (rc != 0 || samples == 0) {
+                    return -5004;  /* librenidaq: AI transport error */
+                }
+                return samples == want ? 0 : (int32_t)samples;  /* partial */
             }
             uint32_t want = samples_per_channel < 0
                 ? (uint32_t)ts->samps_per_chan : (uint32_t)samples_per_channel;
@@ -749,6 +810,26 @@ SPECIAL = {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
     ts->started = 1;
+    if (usb_mode() && ts->timing_set && ts->sample_mode == 10123 &&
+        ts->n_ai > 0 && lr_timed_template_ok(ts)) {
+        /* Continuous AI: arming happens at start (aicont.pcapng grammar);
+         * ReadAnalogF64 lazily starts only if this didn't happen. */
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;
+        }
+        if (!nidaq_usb6009_cont_active(dev)) {
+            unsigned chan_lo = 0;
+            if (ts->n_ai == 1) {
+                chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+            }
+            int src = nidaq_usb6009_ai_cont_start(
+                dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo);
+            if (src != 0) {
+                return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+            }
+        }
+    }
     return 0;
 }""",
     "DAQmxStopTask": """EXPORT int32_t DAQmxStopTask(void *task)
@@ -759,6 +840,12 @@ SPECIAL = {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
     ts->started = 0;
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
+            nidaq_usb6009_ai_cont_stop(dev);
+        }
+    }
     return 0;
 }""",
     "DAQmxWaitUntilTaskDone": """EXPORT int32_t DAQmxWaitUntilTaskDone(void *task, double time_to_wait)
@@ -787,6 +874,12 @@ SPECIAL = {
     case 1:  /* TaskMode.TASK_STOP */
     case 6:  /* TaskMode.TASK_ABORT */
         ts->started = 0;
+        if (usb_mode()) {
+            nidaq_usb6009 *dev = usb_open();
+            if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
+                nidaq_usb6009_ai_cont_stop(dev);
+            }
+        }
         return 0;
     case 2:  /* TASK_VERIFY */
     case 3:  /* TASK_COMMIT */
