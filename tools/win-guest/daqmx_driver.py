@@ -48,7 +48,7 @@ def phase_enumerate():
     log("PHASE enumerate BEGIN")
     sysd = nidaqmx.system.System.local()
     log(f"system.devices={[d.name for d in sysd.devices]}")
-    d = sysd.devices.get(DEV) if any(x.name == DEV for x in sysd.devices) else None
+    d = sysd.devices[DEV] if any(x.name == DEV for x in sysd.devices) else None
     if d is None:
         log(f"NO DEVICE {DEV} - enumeration only")
         log("PHASE enumerate END")
@@ -73,8 +73,17 @@ def phase_enumerate():
 
 def phase_reset():
     log("PHASE reset BEGIN")
-    with nidaqmx.system.device.Device(DEV) as d:
-        safe("reset_device", lambda: d.reset_device())
+    d = nidaqmx.system.device.Device(DEV)
+    safe("reset_device", lambda: d.reset_device())
+    safe("self_test", lambda: d.self_test())
+    safe("self_cal", lambda: d.self_cal())
+    safe("prop product_type", lambda: d.product_type)
+    safe("prop product_num", lambda: d.product_num)
+    safe("prop serial_num", lambda: d.dev_serial_num)
+    safe("prop device_is_locked", lambda: d.device_is_locked)
+    safe("prop cal_last_date", lambda: d.cal_last_date)
+    safe("prop cal_exp_date", lambda: d.cal_exp_date)
+    safe("prop cal_dev_temp", lambda: d.cal_dev_temp)
     # Re-open after reset: reveals post-reset handshake.
     time.sleep(2)
     with nidaqmx.Task() as t:
@@ -85,26 +94,30 @@ def phase_reset():
 def phase_ao():
     log("PHASE ao BEGIN")
     # 1) On-demand DC writes of known values (clean per-write command frames).
+    #    NOTE: USB-6009 AO range is 0..5 V (confirmed on-wire evidence 2026-12-07:
+    #    ±10 V default rejected with -200077), and AO supports OnDemand only
+    #    (no sample clock) - also confirmed via -200077.
     with nidaqmx.Task() as t:
-        safe("add_ao ao0", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0"))
-        for v in (0.0, 2.5, 5.0, -5.0, 0.0):
+        safe("add_ao ao0", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0", min_val=0.0, max_val=5.0))
+        for v in (0.0, 2.5, 5.0, 1.0, 0.0):
             safe(f"write_ondemand {v}", lambda v=v: t.write(v))
             time.sleep(0.2)
     # 2) Both channels.
     with nidaqmx.Task() as t:
-        safe("add_ao ao0:1", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0:1"))
-        safe("write_ondemand both [1.0,-1.0]", lambda: t.write([1.0, -1.0]))
+        safe("add_ao ao0:1", lambda: t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0:1", min_val=0.0, max_val=5.0))
+        safe("write_ondemand both [1.0,4.0]", lambda: t.write([1.0, 4.0]))
         time.sleep(0.2)
-    # 3) Timed AO from internal sample clock: config + start + streaming writes.
+    # 3) Timed AO attempt: EXPECTED to fail (OnDemand only) - kept as honest
+    #    negative evidence of the no-sample-clock capability.
     try:
         with nidaqmx.Task() as t:
-            t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0")
+            t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0", min_val=0.0, max_val=5.0)
             t.timing.cfg_samp_clk_timing(1000.0, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=100)
             safe("ao timed write 100 samples", lambda: t.write([0.0] * 100, auto_start=True))
             time.sleep(0.5)
             t.wait_until_done()
     except Exception as e:  # noqa: BLE001
-        log(f"ERR  ao timed: {type(e).__name__}: {e}")
+        log(f"ERR  ao timed (expected: AO is OnDemand-only): {type(e).__name__}: {e}")
     log("PHASE ao END")
 
 
@@ -117,13 +130,17 @@ def phase_ai():
             safe("read_ondemand ai0", lambda: t.read())
             time.sleep(0.2)
     # 2) Timed acquisition, several rates and ranges (range programming on wire).
-    for rate, rng, n in ((1000.0, 10.0, 1000), (1000.0, 1.0, 1000), (100.0, 10.0, 200), (50000.0, 10.0, 5000)):
+    #    NOTE: 48 kS/s is the device max aggregate rate (50 kHz rejected with
+    #    -200077 max 48.0e3 - confirmed on-wire evidence 2026-12-07).
+    for rate, rng, n in ((1000.0, 10.0, 1000), (1000.0, 1.0, 1000), (100.0, 10.0, 200), (24000.0, 10.0, 2400)):
         try:
             with nidaqmx.Task() as t:
                 t.ai_channels.add_ai_voltage_chan(f"{DEV}/ai0:1", terminal_config=nidaqmx.constants.TerminalConfiguration.RSE, min_val=-rng, max_val=rng)
                 t.timing.cfg_samp_clk_timing(rate, sample_mode=nidaqmx.constants.AcquisitionType.FINITE, samps_per_chan=n)
                 data = safe(f"ai timed read rate={rate} rng={rng} n={n}", lambda: t.read(number_of_samples_per_channel=n))
-                log(f"ai data len={len(data[0]) if data else 0}")
+                if data:
+                    flat = [v for ch in data for v in ch]
+                    log(f"ai data n={len(flat)} min={min(flat):.5f} max={max(flat):.5f} first5={flat[:5]}")
                 time.sleep(0.3)
         except Exception as e:  # noqa: BLE001
             log(f"ERR  ai timed rate={rate}: {type(e).__name__}: {e}")

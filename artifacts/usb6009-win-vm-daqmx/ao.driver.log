@@ -1,0 +1,19 @@
+[12:06:19.675] PHASE ao BEGIN
+[12:06:19.799] OK   add_ao ao0 = AOChannel(name=Dev1/ao0)
+[12:06:19.809] OK   write_ondemand 0.0 = 1
+[12:06:20.009] OK   write_ondemand 2.5 = 1
+[12:06:20.212] OK   write_ondemand 5.0 = 1
+[12:06:20.414] OK   write_ondemand 1.0 = 1
+[12:06:20.616] OK   write_ondemand 0.0 = 1
+[12:06:20.820] OK   add_ao ao0:1 = AOChannel(name=Dev1/ao0, Dev1/ao1)
+[12:06:20.824] OK   write_ondemand both [1.0,4.0] = 1
+[12:06:21.050] ERR  ao timed (expected: AO is OnDemand-only): DaqError: Requested value is not a supported value for this property. The property value may be invalid because it conflicts with another property.
+
+Property: DAQmx_SampTimingType
+Requested Value: DAQmx_Val_SampClk
+Possible Values: DAQmx_Val_OnDemand
+
+Task Name: _unnamedTask<2>
+
+Status Code: -200077
+[12:06:21.050] PHASE ao END
