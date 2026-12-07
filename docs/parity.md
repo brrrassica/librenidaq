@@ -39,12 +39,14 @@ wire facts).
 
 ## Rounds (one commit each)
 
-- **Round 1 — task state machine + timed AI through the ABI.** Unique task
-  handles with a real state table (channels, timing config, started flag);
-  `CfgSampClkTiming` stores rate/mode/samples; `ReadAnalogF64` on a finite
-  2-channel AI task runs the verified timed transport (de-interleaved,
-  volts-converted); `StartTask`/`StopTask`/`WaitUntilTaskDone`/`ClearTask` real;
-  `WriteAnalogF64` honors the task's AO physical channel (ao0/ao1).
+- **Round 1 — task state machine + timed AI through the ABI.** ✅ **done**
+  (commit `task-state`): unique task handles with a real state table (channels,
+  timing config, started flag); `CfgSampClkTiming` stores rate/mode/samples;
+  `ReadAnalogF64` on a finite 2-channel AI task runs the verified timed
+  transport (de-interleaved, volts-converted); `StartTask`/`StopTask`/
+  `WaitUntilTaskDone`/`TaskControl`/`ClearTask` real; `WriteAnalogF64` honors
+  the task's AO physical channel and fill mode; scalar read/write real.
+  Live evidence: `round1-abi.log` (timed 2ch x200 -> volts; 1ch honest -5005).
 - **Round 2 — attribute layer + honest errors.** Real getters/setters for
   Read/Write/Timing/Task/Chan attributes backed by the round-1 state;
   auto_start, fill-mode and RelativeTo/OverWrite semantics; librenidaq error

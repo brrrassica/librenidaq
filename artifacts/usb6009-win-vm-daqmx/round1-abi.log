@@ -1,0 +1,6 @@
+[ok] timed AI 2ch 1kS/s x200 (volts): (0.013, 1.399)
+[ok] timed AI 1ch -> honest -5005: -5005
+[ok] AO scalar write routed to ao1: 1
+[ok] AI on-demand scalar read (volts): 0.014
+[ok] task lifecycle start/stop: 'start/stop x2 ok'
+FAILURES: 0
