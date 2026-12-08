@@ -363,7 +363,7 @@ SPECIAL = {
             return write_string_attribute((char *)value, buffer_size, joined);
         }
         if (ts != NULL && ts->n_di > 0) {
-            joined[0] = '\0';
+            joined[0] = '\\0';
             for (uint32_t i = 0; i < ts->n_di; i++) {
                 char one[LR_CHAN_LEN];
                 lr_dio_report_name(ts->di_chans[i], one, sizeof(one));
@@ -375,7 +375,7 @@ SPECIAL = {
             return write_string_attribute((char *)value, buffer_size, joined);
         }
         if (ts != NULL && ts->n_do > 0) {
-            joined[0] = '\0';
+            joined[0] = '\\0';
             for (uint32_t i = 0; i < ts->n_do; i++) {
                 char one[LR_CHAN_LEN];
                 lr_dio_report_name(ts->do_chans[i], one, sizeof(one));
