@@ -10,7 +10,7 @@ teardown 010b/010c/010c0203/010d.
 import ctypes.util
 import os
 
-ROOT = "/home/sam/projects/librenidaq"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _real = ctypes.util.find_library
 
 def _find(name):
