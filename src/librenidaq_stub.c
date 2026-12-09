@@ -45,6 +45,13 @@ typedef struct {
     char trig_src[64];          /* trigger terminal, as passed */
     int32_t trig_edge;          /* 10280 Edge.RISING, 10171 Edge.FALLING */
     int armed;                  /* StartTask armed a triggered AI task */
+    int ci_set;                 /* DAQmxCreateCICountEdgesChan seen */
+    char ci_chan[LR_CHAN_LEN];  /* short name: "ctr0" */
+    int32_t ci_edge;            /* 10171 Edge.FALLING (device: only) */
+    int32_t ci_dir;             /* 10128 CountDirection.COUNT_UP (only) */
+    uint32_t ci_init;           /* initial count (host-stored) */
+    char ci_src[64];            /* count source terminal, /Dev1/PFI0 */
+    int ci_started;             /* start pair sent to the device */
 } lr_task;
 
 static lr_task lr_tasks[LR_MAX_TASKS];
@@ -552,7 +559,13 @@ EXPORT int32_t DAQmxClearTask(void *task)
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
         if (dev != NULL) {
-            if (nidaq_usb6009_ai_armed_active(dev)) {
+            if (ts->ci_started) {
+                /* Round 8 (ci.pcapng): clear of a started counter task
+                 * sends the same single 01 0c 02 20 stop; a clear after
+                 * an explicit stop sends nothing (captured).  Clearing a
+                 * still-started task is uncaptured -- inferred stop. */
+                nidaq_usb6009_ci_stop(dev);
+            } else if (nidaq_usb6009_ai_armed_active(dev)) {
                 /* Round 7: armed teardown = captured postamble with the
                  * 2.0 s gap before 01 0d (digtrig2.pcapng). */
                 nidaq_usb6009_ai_armed_teardown(dev);
@@ -564,6 +577,7 @@ EXPORT int32_t DAQmxClearTask(void *task)
     ts->used = 0;
     ts->started = 0;
     ts->armed = 0;
+    ts->ci_started = 0;
     return 0;
 }
 EXPORT int32_t DAQmxClearTEDS(void)
@@ -826,10 +840,38 @@ EXPORT int32_t DAQmxCreateCIAngVelocityChan(void)
     log_call("DAQmxCreateCIAngVelocityChan");
     return default_rc();
 }
-EXPORT int32_t DAQmxCreateCICountEdgesChan(void)
+EXPORT int32_t DAQmxCreateCICountEdgesChan(
+    void *task, const char *counter, const char *name, int32_t edge,
+    uint32_t initial_count, int32_t count_direction)
 {
+    (void)name;
     log_call("DAQmxCreateCICountEdgesChan");
-    return default_rc();
+    /* USB-6009 ctr0 edge counting accepts ONLY falling edges counting up:
+     * probe evidence (ci.driver.log probes) shows every other combination
+     * refused -200077 at create ("Possible Values: DAQmx_Val_Falling" /
+     * "DAQmx_Val_CountUp"). Channel creation sends no traffic (ci.pcapng
+     * starts at StartTask). */
+    if (edge != 10171) {  /* Edge.FALLING */
+        return -200077;
+    }
+    if (count_direction != 10128) {  /* CountDirection.COUNT_UP */
+        return -200077;
+    }
+    lr_task *ts = task_lookup(task);
+    if (ts != NULL && counter != NULL) {
+        ts->ci_set = 1;
+        chan_short_name(counter, ts->ci_chan, LR_CHAN_LEN);
+        ts->ci_edge = edge;
+        ts->ci_dir = count_direction;
+        ts->ci_init = initial_count;
+        snprintf(ts->ci_src, sizeof(ts->ci_src), "%s", "/Dev1/PFI0");
+        ts->ci_started = 0;
+    }
+    if (counter != NULL) {
+        snprintf(last_created_chan, sizeof(last_created_chan), "%s", counter);
+    }
+    last_created_chan_type = 10131;  /* ChannelType.COUNTER_INPUT */
+    return 0;
 }
 EXPORT int32_t DAQmxCreateCIDutyCycleChan(void)
 {
@@ -891,10 +933,22 @@ EXPORT int32_t DAQmxCreateCITwoEdgeSepChan(void)
     log_call("DAQmxCreateCITwoEdgeSepChan");
     return default_rc();
 }
-EXPORT int32_t DAQmxCreateCOPulseChanFreq(void)
+EXPORT int32_t DAQmxCreateCOPulseChanFreq(
+    void *task, const char *counter, const char *name, int32_t units,
+    int32_t idle_state, double initial_delay, double freq, double duty_cycle)
 {
+    (void)task;
+    (void)counter;
+    (void)name;
+    (void)units;
+    (void)idle_state;
+    (void)initial_delay;
+    (void)freq;
+    (void)duty_cycle;
     log_call("DAQmxCreateCOPulseChanFreq");
-    return default_rc();
+    /* digtrig3.pcapng: ctr0 is CI-only on this device -- counter output
+     * channel creation is refused -200430 with zero traffic. */
+    return -200430;
 }
 EXPORT int32_t DAQmxCreateCOPulseChanTicks(void)
 {
@@ -1197,6 +1251,9 @@ EXPORT int32_t DAQmxGetChanAttribute(
                 type = 10153;  /* ChannelType.DIGITAL_OUTPUT */
             }
         }
+        if (ts->ci_set && strcmp(ts->ci_chan, shortname) == 0) {
+            type = 10131;  /* ChannelType.COUNTER_INPUT */
+        }
     }
     if (attribute == 0x187F) {  /* channel type */
         *(int32_t *)value = type;
@@ -1205,6 +1262,21 @@ EXPORT int32_t DAQmxGetChanAttribute(
     if (attribute == 0x695 && type == 10100) {  /* AI measurement type */
         *(int32_t *)value = 10322;  /* UsageTypeAI.VOLTAGE */
         return 0;
+    }
+    if (attribute == 0x18a0 && type == 10131) {  /* CI measurement type */
+        *(int32_t *)value = 10125;  /* UsageTypeCI.COUNT_EDGES */
+        return 0;
+    }
+    if (attribute == 0x18c7) {  /* CI.CountEdges.Term: source terminal */
+        if (ts != NULL && ts->ci_set && strcmp(ts->ci_chan, shortname) == 0) {
+            va_list args;
+            va_start(args, value);
+            uint32_t size = va_arg(args, uint32_t);
+            va_end(args);
+            return write_string_attribute((char *)value, (int)size,
+                                          ts->ci_src);
+        }
+        return default_rc();
     }
     return default_rc();
 }
@@ -1842,20 +1914,122 @@ EXPORT int32_t DAQmxReadCounterF64(void)
     log_call("DAQmxReadCounterF64");
     return default_rc();
 }
-EXPORT int32_t DAQmxReadCounterF64Ex(void)
+EXPORT int32_t DAQmxReadCounterF64Ex(
+    void *task, int32_t samples_per_channel, double timeout,
+    int32_t fill_mode, double *data, uint32_t array_size,
+    int32_t *samps_per_chan_read, uint32_t *reserved)
 {
+    (void)timeout;
+    (void)fill_mode;
+    (void)reserved;
     log_call("DAQmxReadCounterF64Ex");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || !ts->ci_set || data == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no CI channel) */
+    }
+    if (samps_per_chan_read != NULL) {
+        *samps_per_chan_read = 0;
+    }
+    int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    if (n > 1) {
+        /* Only the scalar read (n=1, the Task.read() path) is captured;
+         * buffered counter reads have no grammar evidence. */
+        return -5005;  /* librenidaq: uncaptured task template */
+    }
+    if (!usb_mode()) {
+        if (array_size > 0) {
+            data[0] = 0.0;
+        }
+        if (samps_per_chan_read != NULL) {
+            *samps_per_chan_read = 1;
+        }
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    if (!ts->ci_started) {
+        if (nidaq_usb6009_ci_start(dev) != 0) {
+            return -5007;  /* librenidaq: CI transport error */
+        }
+        ts->ci_started = 1;
+    }
+    uint32_t count = 0;
+    if (nidaq_usb6009_ci_read_count(dev, &count) != 0) {
+        return -5007;  /* librenidaq: CI transport error */
+    }
+    if (array_size > 0) {
+        data[0] = (double)count;
+    }
+    if (samps_per_chan_read != NULL) {
+        *samps_per_chan_read = 1;
+    }
+    return 0;
 }
-EXPORT int32_t DAQmxReadCounterScalarF64(void)
+EXPORT int32_t DAQmxReadCounterScalarF64(
+    void *task, double timeout, double *value, uint32_t *reserved)
 {
+    (void)timeout;
+    (void)reserved;
     log_call("DAQmxReadCounterScalarF64");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || !ts->ci_set || value == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no CI channel) */
+    }
+    if (!usb_mode()) {
+        *value = 0.0;
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    if (!ts->ci_started) {
+        if (nidaq_usb6009_ci_start(dev) != 0) {
+            return -5007;  /* librenidaq: CI transport error */
+        }
+        ts->ci_started = 1;
+    }
+    uint32_t count = 0;
+    if (nidaq_usb6009_ci_read_count(dev, &count) != 0) {
+        return -5007;  /* librenidaq: CI transport error */
+    }
+    *value = (double)count;
+    return 0;
 }
-EXPORT int32_t DAQmxReadCounterScalarU32(void)
+EXPORT int32_t DAQmxReadCounterScalarU32(
+    void *task, double timeout, uint32_t *value, uint32_t *reserved)
 {
+    (void)timeout;
+    (void)reserved;
     log_call("DAQmxReadCounterScalarU32");
-    return default_rc();
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || !ts->ci_set || value == NULL) {
+        return -5001;  /* librenidaq: bad arguments (no CI channel) */
+    }
+    if (!usb_mode()) {
+        *value = 0;
+        return 0;
+    }
+    nidaq_usb6009 *dev = usb_open();
+    if (dev == NULL) {
+        return -5002;  /* librenidaq: USB-6009 not available */
+    }
+    if (!ts->ci_started) {
+        /* Lazy start mirrors the DI read path; the capture always has an
+         * explicit StartTask first (ci.pcapng). */
+        if (nidaq_usb6009_ci_start(dev) != 0) {
+            return -5007;  /* librenidaq: CI transport error */
+        }
+        ts->ci_started = 1;
+    }
+    uint32_t count = 0;
+    if (nidaq_usb6009_ci_read_count(dev, &count) != 0) {
+        return -5007;  /* librenidaq: CI transport error */
+    }
+    *value = count;
+    return 0;
 }
 EXPORT int32_t DAQmxReadCounterU32(void)
 {
@@ -2279,10 +2453,31 @@ EXPORT int32_t DAQmxSetCalInfoAttribute(void)
     log_call("DAQmxSetCalInfoAttribute");
     return default_rc();
 }
-EXPORT int32_t DAQmxSetChanAttribute(void)
+EXPORT int32_t DAQmxSetChanAttribute(
+    void *task, const char *channel, int32_t attribute, ...)
 {
-    log_call("DAQmxSetChanAttribute");
-    return default_rc();
+    (void)channel;
+    log_call_attr("DAQmxSetChanAttribute", attribute);
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || !ts->ci_set) {
+        return default_rc();
+    }
+    if (attribute != 0x18c7) {  /* CI.CountEdges.Term: source terminal */
+        return default_rc();
+    }
+    va_list args;
+    va_start(args, attribute);
+    const char *val = va_arg(args, const char *);
+    va_end(args);
+    /* ci.pcapng: the default source terminal is the only valid count
+     * input; every other terminal is refused -200040 host-side with zero
+     * traffic (PFI4 / 100kHzTimebase / 20MHzTimebase probes).  Setting
+     * the default back is uncaptured but consistent. */
+    if (val != NULL && strcmp(val, "/Dev1/PFI0") == 0) {
+        snprintf(ts->ci_src, sizeof(ts->ci_src), "%s", val);
+        return 0;
+    }
+    return -200040;
 }
 EXPORT int32_t DAQmxSetDigitalLogicFamilyPowerUpState(void)
 {
@@ -2485,6 +2680,14 @@ EXPORT int32_t DAQmxStartTask(void *task)
                 return rc;
             }
         }
+        if (ts->ci_set && !ts->ci_started) {
+            /* Round 8 (ci.pcapng): on-demand counter start = the 10-byte
+             * arm 01 0f 02 20 ... then the 6-byte go 01 09 02 20. */
+            if (nidaq_usb6009_ci_start(dev) != 0) {
+                return -5007;  /* librenidaq: CI transport error */
+            }
+            ts->ci_started = 1;
+        }
         if (ts->timing_set && ts->sample_mode == 10123 &&
             ts->n_ai > 0 && lr_timed_template_ok(ts)) {
             /* Continuous AI: arming happens at start (aicont.pcapng grammar);
@@ -2511,12 +2714,18 @@ EXPORT int32_t DAQmxStopTask(void *task)
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
+    int ci_was = ts->ci_started;
     ts->started = 0;
     ts->armed = 0;
+    ts->ci_started = 0;
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
         if (dev != NULL) {
-            if (nidaq_usb6009_ai_armed_active(dev)) {
+            if (ci_was) {
+                /* Round 8 (ci.pcapng): counter stop is the single 6-byte
+                 * 01 0c 02 20 (no 01 0b, no delayed 01 0d). */
+                nidaq_usb6009_ci_stop(dev);
+            } else if (nidaq_usb6009_ai_armed_active(dev)) {
                 /* Round 7: armed teardown = captured postamble with the
                  * 2.0 s gap before 01 0d (digtrig2.pcapng). */
                 nidaq_usb6009_ai_armed_teardown(dev);

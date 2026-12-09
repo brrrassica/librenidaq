@@ -169,6 +169,13 @@ int nidaq_usb6009_dio_read_port(nidaq_usb6009 *dev, uint8_t *value);
 int nidaq_usb6009_dio_write_port(nidaq_usb6009 *dev, uint8_t value);
 int nidaq_usb6009_dio_set_dir(nidaq_usb6009 *dev, uint8_t dirmask);
 
+/* Counter input, on-demand ctr0 edge counting (ci.pcapng). Start = arm
+ * 01 0f 02 20 + go 01 09 02 20; scalar read = 01 0e 02 20 -> 16-B ACK with
+ * the 32-bit count at payload [6..9]; stop = single 01 0c 02 20. */
+int nidaq_usb6009_ci_start(nidaq_usb6009 *dev);
+int nidaq_usb6009_ci_read_count(nidaq_usb6009 *dev, uint32_t *count);
+int nidaq_usb6009_ci_stop(nidaq_usb6009 *dev);
+
 #ifdef __cplusplus
 }
 #endif

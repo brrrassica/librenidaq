@@ -1,0 +1,6 @@
+[ok] create matrix: only FALLING+COUNT_UP {'rising': -200077, 'count_down': -200077, 'rising+down': -200077, 'falling+up': 0}
+[ok] default ci_count_edges_term '/Dev1/PFI0'
+[ok] source setter: others -200040 {'/Dev1/PFI4': -200040, '/Dev1/100kHzTimebase': -200040, '/Dev1/20MHzTimebase': -200040}
+[ok] counter reads (floating PFI0): three zero counts [0.0, 0.0, 0.0]
+[ok] CO pulse on ctr0 refused -200430 
+FAILURES: 0

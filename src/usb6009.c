@@ -983,6 +983,63 @@ int nidaq_usb6009_dio_set_dir(nidaq_usb6009 *dev, uint8_t dirmask)
     return nidaq_usb6009_cmd(dev, CMD, sizeof(CMD));
 }
 
+/* ---- Counter input (ci.pcapng, round 8) ----------------------------------
+ * On-demand ctr0 edge counting: start sends the 10-byte arm
+ * 01 0f 02 20 00 00 00 00 00 00 then the 6-byte go 01 09 02 20 00 00;
+ * each scalar read is 01 0e 02 20 00 00 -> 16-B extended ACK carrying the
+ * 32-bit count at payload bytes [6..9] (only the zero count is
+ * evidence-captured: PFI0 floated during capture; the request carries no
+ * [6..7] word for the ACK to echo, unlike the 10-B DIO read); stop is the
+ * single 6-byte 01 0c 02 20 00 00 (no 01 0b, no delayed 01 0d), and a
+ * clear after the stop sends nothing. */
+
+int nidaq_usb6009_ci_start(nidaq_usb6009 *dev)
+{
+    static const uint8_t ARM[] = { 0x01,0x0f,0x02,0x20,
+                                   0x00,0x00,0x00,0x00,0x00,0x00 };
+    static const uint8_t GO[] = { 0x01,0x09,0x02,0x20,0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    int rc = nidaq_usb6009_cmd(dev, ARM, sizeof(ARM));
+    if (rc != 0) {
+        return rc;
+    }
+    return nidaq_usb6009_cmd(dev, GO, sizeof(GO));
+}
+
+int nidaq_usb6009_ci_read_count(nidaq_usb6009 *dev, uint32_t *count)
+{
+    static const uint8_t CMD[] = { 0x01,0x0e,0x02,0x20,0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL || count == NULL) {
+        return -1;
+    }
+    int rc = send_framed(dev, CMD, sizeof(CMD));
+    if (rc != 0) {
+        return rc;
+    }
+    uint8_t ack[EP1_MAX_PACKET];
+    int n = recv_framed(dev, ack, sizeof(ack));
+    if (n < 0) {
+        return n;
+    }
+    if (n < 10 || memcmp(ack, ACK_PAYLOAD, sizeof(ACK_PAYLOAD)) != 0) {
+        return -5;  /* unexpected ACK */
+    }
+    *count = (uint32_t)ack[6] | ((uint32_t)ack[7] << 8)
+           | ((uint32_t)ack[8] << 16) | ((uint32_t)ack[9] << 24);
+    return 0;
+}
+
+int nidaq_usb6009_ci_stop(nidaq_usb6009 *dev)
+{
+    static const uint8_t CMD[] = { 0x01,0x0c,0x02,0x20,0x00,0x00 };
+    if (dev == NULL || dev->handle == NULL) {
+        return -1;
+    }
+    return nidaq_usb6009_cmd(dev, CMD, sizeof(CMD));
+}
+
 /* Teardown exactly as captured: 01 0b / 01 0c / 01 0c 02 03, then (after
  * the device flushes its FIFO remainder) 01 0d. */
 int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev)

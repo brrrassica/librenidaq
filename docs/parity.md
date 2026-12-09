@@ -29,7 +29,7 @@ wire facts).
 | DIO write | CreateDOChan + WriteDigitalU32/Lines | yes (12 lines) | **real** (port writes + start preamble + -200846 refusal) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
 | DIO read | CreateDIChan + ReadDigitalU32/Lines | yes | **real** (port reads, host-side line masking, dir changes) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
 | Digital start trigger | CfgDigEdgeStartTrig | yes | **real** (armed timed-AI grammar, /Dev1/PFI0-only validation, 2 s armed teardown) | digtrig.pcapng, digtrig2.pcapng, digtrig-run.pcapng, round7-abi.log | 7 done |
-| Counters | CreateCI*/CO*, Read/WriteCtr* | yes (2 x 32-bit) | absent | CI grammar captured (ci.pcapng: ctr0 edge count, FALLING+COUNT_UP only, default /Dev1/PFI0; CO -200430 in digtrig3.pcapng); implementation = round 8 | 8 |
+| Counters (CI edge count) | CreateCICountEdgesChan + ReadCounter* | yes (2 x 32-bit) | **real** (ctr0 on-demand edge count; FALLING+COUNT_UP only, /Dev1/PFI0 source, CO refused -200430) | ci.pcapng, ci-run.pcapng, round8-abi.log | 8 done |
 | AO waveform (timed) | CfgSampClkTiming on AO task | yes (150 S/s max) | absent | **no capture** -> needs VM | 9 |
 | Analog triggers | CfgAnlgEdge*/Window*StartTrig | yes (APFI0/1) | absent | **no capture** -> needs VM | 9 |
 | AI ranges ±1 V, ±20 V etc. | min/max in CreateAIVoltageChan | yes | ignored (±5 V template only) | **no capture** -> needs VM | 9 |
@@ -127,8 +127,35 @@ wire facts).
   (usbmon of the live run; all 3 armed flows and the DO flow
   byte-identical to the NI captures, teardown gap 2.001 s vs NI
   2.003-2.008 s).
-- **Rounds 8-9**: counters (CI grammar captured, `ci.pcapng`), AO waveform
-  / analog triggers / AI ranges still need new captures (VM).
+- **Round 8 — counter input (ctr0 edge counting).** ✅ **done**: the
+  captured CI grammar (ci.pcapng) implemented end-to-end. Create accepts
+  only edge=FALLING + COUNT_UP — every other combination is refused
+  -200077 at create with zero traffic (probe matrix in ci.driver.log:
+  "Possible Values: DAQmx_Val_Falling" / "DAQmx_Val_CountUp"); creation
+  itself sends nothing. StartTask sends the 10-byte arm
+  `01 0f 02 20 00 00 00 00 00 00` then the 6-byte go `01 09 02 20 00 00`;
+  each scalar read is `01 0e 02 20 00 00` -> 16-B extended ACK carrying
+  the 32-bit count at payload bytes [6..9] (only the zero count is
+  evidence-captured — PFI0 floated; no loopback wiring exists, so nonzero
+  counts are unverified, and buffered n>1 reads are refused -5005 as
+  uncaptured); stop is the single 6-byte `01 0c 02 20 00 00` (no 01 0b,
+  no delayed 01 0d) and clear-after-stop sends nothing. Source terminal
+  is host-side state: default /Dev1/PFI0 answered through
+  GetChanAttribute 0x18c7, every other terminal refused -200040 at the
+  setter with zero traffic (PFI4 / timebase probes). Counter output is
+  refused -200430 at create (digtrig3.pcapng: ctr0 is CI-only, zero bulk
+  frames in that capture). Shim: DAQmxCreateCICountEdgesChan,
+  DAQmxSetChanAttribute (0x18c7), GetChanAttribute CI additions
+  (type 10131, usage 10125, 0x18c7 string), DAQmxReadCounterScalarU32/F64
+  + DAQmxReadCounterF64Ex (nidaqmx's Task.read() dispatches the Ex form,
+  n=1), CI branches in StartTask/StopTask/ClearTask,
+  DAQmxCreateCOPulseChanFreq -> -200430. Live evidence: `round8-abi.log`
+  (5/5: create matrix, default terminal, setter surface, three zero
+  reads, CO refusal), `ci-run.pcapng` (usbmon of the live run; all 6
+  wire exchanges byte-identical to the NI capture, error checks leave
+  zero traffic).
+- **Round 9**: AO waveform (timed) / analog triggers / AI ranges still
+  need new captures (VM).
 
 ## Current live-verified status
 
@@ -150,3 +177,8 @@ wire facts).
   armed teardown gap, no `010a`); /Dev1/PFI0-only start validation with zero
   traffic on rejection; single-line DO start flow byte-identical to
   digtrig.pcapng (`round7-abi.log`, `digtrig-run.pcapng`).
+- Counter input (ctr0 edge count): round 8 — the full 6-exchange flow
+  (arm + go, three zero reads, single-frame stop) byte-identical to
+  ci.pcapng; FALLING+COUNT_UP-only create, /Dev1/PFI0-only source and
+  CO refusal -200430 reproduce the probe surface with zero traffic
+  (`round8-abi.log`, `ci-run.pcapng`).
