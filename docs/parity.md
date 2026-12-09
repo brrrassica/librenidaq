@@ -28,8 +28,8 @@ wire facts).
 | AI timed, continuous | CfgSampClkTiming(CONTINUOUS) + StopTask | yes | **real** (800-B chunks, FIFO credit, captured teardown) | aicont.pcapng, cont-run.pcapng, round5-abi.log | 5 done |
 | DIO write | CreateDOChan + WriteDigitalU32/Lines | yes (12 lines) | **real** (port writes + start preamble + -200846 refusal) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
 | DIO read | CreateDIChan + ReadDigitalU32/Lines | yes | **real** (port reads, host-side line masking, dir changes) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
-| Digital start trigger | CfgDigEdgeStartTrig | yes | absent | **no capture** -> needs VM | 7 |
-| Counters | CreateCI*/CO*, Read/WriteCtr* | yes (2 x 32-bit) | absent | **no capture** -> needs VM | 8 |
+| Digital start trigger | CfgDigEdgeStartTrig | yes | **real** (armed timed-AI grammar, /Dev1/PFI0-only validation, 2 s armed teardown) | digtrig.pcapng, digtrig2.pcapng, digtrig-run.pcapng, round7-abi.log | 7 done |
+| Counters | CreateCI*/CO*, Read/WriteCtr* | yes (2 x 32-bit) | absent | CI grammar captured (ci.pcapng: ctr0 edge count, FALLING+COUNT_UP only, default /Dev1/PFI0; CO -200430 in digtrig3.pcapng); implementation = round 8 | 8 |
 | AO waveform (timed) | CfgSampClkTiming on AO task | yes (150 S/s max) | absent | **no capture** -> needs VM | 9 |
 | Analog triggers | CfgAnlgEdge*/Window*StartTrig | yes (APFI0/1) | absent | **no capture** -> needs VM | 9 |
 | AI ranges ±1 V, ±20 V etc. | min/max in CreateAIVoltageChan | yes | ignored (±5 V template only) | **no capture** -> needs VM | 9 |
@@ -100,8 +100,35 @@ wire facts).
   and after driving 0x00 — direction switching proven, DI line0 = True,
   stopped-task write refused -200846), `dio-run.pcapng` (usbmon of the
   live run; first 11 exchanges byte-identical to the NI capture).
-- **Rounds 7-9**: digital start trigger, counters, AO waveform / analog
-  triggers / AI ranges still need new captures (VM).
+- **Round 7 — digital edge start trigger (armed timed AI).** ✅ **done**:
+  the captured armed grammar (digtrig2.pcapng) implemented end-to-end.
+  StartTask on a triggered finite timed-AI task sends the captured config
+  chain (P1..P6), the arm frame `0114 0200 0000 0000 <edge>00` (rising
+  0000 / falling 0100 at byte 8), `0115`, `0118`, the read budget
+  `0012 0203 ... <2*n*nch>` and Q1-Q3 — no `010a`; armed reads poll
+  `0113/0110 0203` pairs every ~64 ms and time out with NI's -200284 (the
+  trigger never fires: no PFI0 loopback wiring and ctr0 cannot drive it,
+  digtrig3.pcapng, so the firing path is validated by grammar parity
+  only); armed teardown runs `010b/010c/010c0203` then `010d` ~2.0 s later
+  (armed-only gap; plain tasks tear down contiguously). cfg accepts any
+  terminal with zero traffic; StartTask validates host-side: only
+  /Dev1/PFI0 proceeds, all 7 other terminal forms rejected -89120 with
+  zero traffic. Shim: DAQmxCfgDigEdgeStartTrig (src/edge stored),
+  armed branches in DAQmxStartTask / DAQmxReadAnalogF64 / StopTask /
+  ClearTask. Two more fixes found by the round-7 harness: the DO start
+  write-back is the port read masked to the task's lines (`v & mask`;
+  digtrig.pcapng frames 469-483 — single-line DO start = read 0xff ->
+  write 0x01 -> dir 0x01 -> write 0x00), and DAQmxWriteDigitalLines had a
+  phantom array-size slot that swallowed the *written pointer (nidaqmx
+  passes 8 args; first data write must not re-read after its own
+  preamble). Live evidence: `round7-abi.log` (6/6: cfg 8/8 host-side,
+  PFI0-only start with 7 rejections at -89120, rising + falling read
+  timeout -200284, single-line DO write w=1), `digtrig-run.pcapng`
+  (usbmon of the live run; all 3 armed flows and the DO flow
+  byte-identical to the NI captures, teardown gap 2.001 s vs NI
+  2.003-2.008 s).
+- **Rounds 8-9**: counters (CI grammar captured, `ci.pcapng`), AO waveform
+  / analog triggers / AI ranges still need new captures (VM).
 
 ## Current live-verified status
 
@@ -118,3 +145,8 @@ wire facts).
   (start preamble read/write-back/direction, pre-read before subsequent
   writes, DI direction switch, host-side line masking); no loopback, so
   checks cover direction switching + floating-high inputs (`round6-abi.log`).
+- Digital start trigger: round 7 — armed timed-AI grammar byte-identical to
+  digtrig2.pcapng (config chain, arm + edge word, budget, poll pairs, 2.0 s
+  armed teardown gap, no `010a`); /Dev1/PFI0-only start validation with zero
+  traffic on rejection; single-line DO start flow byte-identical to
+  digtrig.pcapng (`round7-abi.log`, `digtrig-run.pcapng`).

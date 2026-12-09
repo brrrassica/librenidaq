@@ -223,6 +223,287 @@ def phase_dio():
     log("PHASE dio END")
 
 
+def phase_digtrig():
+    """Digital edge start trigger on timed AI (parity round 7).
+
+    Probes which terminals DAQmx accepts as start-trigger sources, then arms
+    a finite acquisition: rising-edge and falling-edge variants (no signal ->
+    read timeout, expected).  If any accepted source is a DIO port line, a DO
+    task fires the trigger so the post-trigger acquisition is captured too.
+    """
+    log("PHASE digtrig BEGIN")
+    import nidaqmx.constants as C
+
+    def arm_ai(t, term, edge, n=100):
+        t.ai_channels.add_ai_voltage_chan(
+            f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+            min_val=-10, max_val=10)
+        t.timing.cfg_samp_clk_timing(
+            1000.0, sample_mode=C.AcquisitionType.FINITE, samps_per_chan=n)
+        t.triggers.start_trigger.cfg_dig_edge_start_trig(term, trigger_edge=edge)
+
+    # 0) Metadata: which trigger terminals does the device expose?
+    dev = nidaqmx.system.device.Device(DEV)
+    for prop in ("pfi_physical_chans", "digital_trig_support",
+                 "ai_trig_usage", "di_trig_usage"):
+        safe(f"prop {prop}", lambda prop=prop: getattr(dev, prop, "<absent>"))
+
+    # 1) Probe trigger-source terminals (cfg + immediate clear, no arm).
+    cands = [f"{DEV}/PFI0", f"{DEV}/PFI1", f"{DEV}/port0/line0",
+             f"{DEV}/port0/line4", f"{DEV}/port1/line0"]
+    accepted = []
+    for c in cands:
+        try:
+            with nidaqmx.Task() as t:
+                arm_ai(t, c, C.Edge.RISING, n=10)
+            accepted.append(c)
+            log(f"OK   trig source accepted: {c}")
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  trig source {c}: {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)}")
+    if not accepted:
+        log("NO accepted trigger source")
+        log("PHASE digtrig END")
+        return
+    src = accepted[0]
+
+    # 2) Finite armed on rising edge; nothing drives the line -> read times out.
+    try:
+        with nidaqmx.Task() as t:
+            arm_ai(t, src, C.Edge.RISING)
+            safe("trig term", lambda: t.triggers.start_trigger.term)
+            try:
+                data = t.read(number_of_samples_per_channel=100, timeout=2.0)
+                log(f"UNEXPECTED data without trigger: n={len(data)}")
+            except Exception as e:  # noqa: BLE001
+                log(f"read timeout rising (expected): {type(e).__name__}: "
+                    f"code={getattr(e, 'error_code', None)}")
+            time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  digtrig rising arm: {type(e).__name__}: {e}")
+
+    # 3) Falling edge variant (is the edge encoded on the wire?).
+    try:
+        with nidaqmx.Task() as t:
+            arm_ai(t, src, C.Edge.FALLING)
+            try:
+                t.read(number_of_samples_per_channel=100, timeout=2.0)
+                log("UNEXPECTED data without trigger (falling)")
+            except Exception as e:  # noqa: BLE001
+                log(f"read timeout falling (expected): {type(e).__name__}: "
+                    f"code={getattr(e, 'error_code', None)}")
+            time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  digtrig falling arm: {type(e).__name__}: {e}")
+
+    # 4) Fire the trigger from a DO task on an accepted DIO terminal.
+    fire_ch = next((c for c in accepted if "/port" in c), None)
+    if fire_ch is None:
+        log("no DIO terminal accepted as trigger source - skip fire test")
+    else:
+        try:
+            with nidaqmx.Task() as dot:
+                dot.do_channels.add_do_chan(fire_ch)
+                safe(f"drive {fire_ch} low", lambda: dot.write(False))
+                time.sleep(0.3)
+                with nidaqmx.Task() as t:
+                    arm_ai(t, src, C.Edge.RISING)
+                    t.start()
+                    log(f"armed on {src} rising; firing via {fire_ch} 0->1")
+                    time.sleep(0.3)
+                    safe(f"drive {fire_ch} high", lambda: dot.write(True))
+                    data = safe("post-trigger read",
+                                lambda: t.read(number_of_samples_per_channel=100,
+                                               timeout=3.0))
+                    if data:
+                        log(f"post-trigger data n={len(data)} first5={data[:5]}")
+                    time.sleep(0.2)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  digtrig fire: {type(e).__name__}: {e}")
+    log("PHASE digtrig END")
+
+
+def phase_digtrig2():
+    """Start-time trigger-source validation + armed grammar (parity round 7).
+
+    digtrig.pcapng showed cfg accepts any terminal but StartTask raises -89120
+    ("source terminal could not be found") for Dev1/PFI0 before any config
+    reaches the device.  Trigger sources are terminals (leading slash), so
+    probe both forms at START time, then arm on the first valid source:
+    rising/falling read-timeout, and fire via a DO task on a valid port line
+    (also captures single-line DO start: write-back masked to task lines).
+    """
+    log("PHASE digtrig2 BEGIN")
+    import nidaqmx.constants as C
+
+    def arm_ai(t, term, edge, n=100):
+        t.ai_channels.add_ai_voltage_chan(
+            f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+            min_val=-10, max_val=10)
+        t.timing.cfg_samp_clk_timing(
+            1000.0, sample_mode=C.AcquisitionType.FINITE, samps_per_chan=n)
+        t.triggers.start_trigger.cfg_dig_edge_start_trig(term, trigger_edge=edge)
+
+    # 1) Start-time validation of candidate terminals.
+    cands = [f"/{DEV}/PFI0", f"/{DEV}/PFI1", f"{DEV}/PFI0",
+             f"/{DEV}/port0/line0", f"{DEV}/port0/line0",
+             f"/{DEV}/port0/line4", f"/{DEV}/port1/line0",
+             f"/{DEV}/Ctr0InternalOutput"]
+    startok = []
+    for c in cands:
+        try:
+            with nidaqmx.Task() as t:
+                arm_ai(t, c, C.Edge.RISING, n=10)
+                t.start()
+                t.stop()
+            startok.append(c)
+            log(f"OK   start accepted: {c}")
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  start {c}: {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)}")
+    if not startok:
+        log("NO start-valid trigger source")
+        log("PHASE digtrig2 END")
+        return
+    src = startok[0]
+
+    # 2) Armed on first valid source; nothing drives it -> read timeout.
+    for edge, name in ((C.Edge.RISING, "rising"), (C.Edge.FALLING, "falling")):
+        try:
+            with nidaqmx.Task() as t:
+                arm_ai(t, src, edge)
+                try:
+                    data = t.read(number_of_samples_per_channel=100, timeout=2.0)
+                    log(f"UNEXPECTED data without trigger ({name}): n={len(data)}")
+                except Exception as e:  # noqa: BLE001
+                    log(f"read timeout {name} (expected): {type(e).__name__}: "
+                        f"code={getattr(e, 'error_code', None)}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  digtrig2 {name} arm: {type(e).__name__}: {e}")
+
+    # 3) Fire the trigger from DO tasks on valid port lines (write-back
+    #    masking evidence: single-line task write-back = read & line mask).
+    fire_chs = [c for c in startok if "/port" in c][:2]
+    for fire_ch in fire_chs:
+        try:
+            with nidaqmx.Task() as dot:
+                dot.do_channels.add_do_chan(fire_ch)
+                safe(f"drive {fire_ch} low", lambda fc=fire_ch: dot.write(False))
+                time.sleep(0.3)
+                with nidaqmx.Task() as t:
+                    arm_ai(t, src, C.Edge.RISING)
+                    t.start()
+                    log(f"armed on {src} rising; firing via {fire_ch} 0->1")
+                    time.sleep(0.3)
+                    safe(f"drive {fire_ch} high", lambda fc=fire_ch: dot.write(True))
+                    data = safe("post-trigger read",
+                                lambda: t.read(number_of_samples_per_channel=100,
+                                               timeout=3.0))
+                    if data:
+                        log(f"post-trigger data n={len(data)} first5={data[:5]}")
+                    time.sleep(0.2)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  digtrig2 fire {fire_ch}: {type(e).__name__}: {e}")
+    log("PHASE digtrig2 END")
+
+
+def phase_digtrig3():
+    """Fire the /Dev1/PFI0 start trigger using the counter pulse output.
+
+    digtrig2.pcapng proved /Dev1/PFI0 is the only start-valid trigger source
+    (armed + read timeout -200284).  No loopback wiring exists, so fire PFI0
+    electrically from ctr0: a CO pulse task's output terminal may route to
+    PFI0.  Also captures counter-output task grammar for parity round 8.
+    """
+    log("PHASE digtrig3 BEGIN")
+    import nidaqmx.constants as C
+
+    def arm_ai(t, term, edge, n=100):
+        t.ai_channels.add_ai_voltage_chan(
+            f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+            min_val=-10, max_val=10)
+        t.timing.cfg_samp_clk_timing(
+            1000.0, sample_mode=C.AcquisitionType.FINITE, samps_per_chan=n)
+        t.triggers.start_trigger.cfg_dig_edge_start_trig(term, trigger_edge=edge)
+
+    try:
+        with nidaqmx.Task() as cot:
+            cot.co_channels.add_co_pulse_chan_freq(
+                f"{DEV}/ctr0", freq=5.0, duty_cycle=0.5)
+            with nidaqmx.Task() as t:
+                arm_ai(t, f"/{DEV}/PFI0", C.Edge.RISING)
+                t.start()
+                log("AI armed on /Dev1/PFI0 rising; starting CO pulse train 5 Hz")
+                cot.start()
+                try:
+                    data = t.read(number_of_samples_per_channel=100, timeout=3.0)
+                    log(f"post-trigger data n={len(data)} first5={data[:5]}")
+                except Exception as e:  # noqa: BLE001
+                    log(f"read after CO start: {type(e).__name__}: "
+                        f"code={getattr(e, 'error_code', None)}")
+                safe("CO stop", lambda: cot.stop())
+                time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  digtrig3: {type(e).__name__}: {e}")
+    log("PHASE digtrig3 END")
+
+
+def phase_ci():
+    """Counter input grammar (parity round 8): on-demand CI edge counting
+    on ctr0.  digtrig3.pcapng already holds the negative CO evidence
+    (add_co_pulse_chan_freq -> -200430: ctr0 is CI-only).
+
+    Probed on this device (ci-probe2/3 logs): the edge counter accepts ONLY
+    edge=FALLING + count_direction=COUNT_UP -- every other combination is
+    rejected -200077 at create ("Possible Values: DAQmx_Val_Falling" /
+    "DAQmx_Val_CountUp"); the default source terminal is /Dev1/PFI0 (the
+    same terminal as the AI digital start trigger).
+    """
+    log("PHASE ci BEGIN")
+    import nidaqmx.constants as C
+
+    # 1) Default-source falling count-up: create -> start -> read x3 -> stop.
+    try:
+        with nidaqmx.Task() as t:
+            ch = t.ci_channels.add_ci_count_edges_chan(
+                f"{DEV}/ctr0", edge=C.Edge.FALLING)
+            try:
+                log(f"default ci_count_edges_term: {ch.ci_count_edges_term}")
+            except Exception as e:  # noqa: BLE001
+                log(f"default ci_count_edges_term: read failed "
+                    f"{type(e).__name__}: code={getattr(e, 'error_code', None)}")
+            t.start()
+            for i in range(3):
+                v = t.read(timeout=1.0)
+                log(f"count[{i}]={v}")
+                time.sleep(0.3)
+            t.stop()
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  ci default-source: {type(e).__name__}: "
+            f"code={getattr(e, 'error_code', None)}")
+
+    # 2) Explicit-source matrix (initial_count=1000): setter + start/read
+    #    for accepted terminals, honest errors for the rest.
+    for term in (f"/{DEV}/PFI4", f"/{DEV}/100kHzTimebase",
+                 f"/{DEV}/20MHzTimebase"):
+        try:
+            with nidaqmx.Task() as t:
+                t.ci_channels.add_ci_count_edges_chan(
+                    f"{DEV}/ctr0", edge=C.Edge.FALLING, initial_count=1000)
+                t.ci_channels[0].ci_count_edges_term = term
+                t.start()
+                v = t.read(timeout=1.0)
+                time.sleep(0.3)
+                v2 = t.read(timeout=1.0)
+                log(f"src {term}: counts {v} -> {v2}")
+                t.stop()
+        except Exception as e:  # noqa: BLE001
+            log(f"src {term}: ERR {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)}")
+    log("PHASE ci END")
+
+
 PHASES = {
     "enumerate": phase_enumerate,
     "reset": phase_reset,
@@ -231,6 +512,10 @@ PHASES = {
     "ai1ch": phase_ai1ch,
     "aicont": phase_aicont,
     "dio": phase_dio,
+    "digtrig": phase_digtrig,
+    "digtrig2": phase_digtrig2,
+    "digtrig3": phase_digtrig3,
+    "ci": phase_ci,
 }
 
 

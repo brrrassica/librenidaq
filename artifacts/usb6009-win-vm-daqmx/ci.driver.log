@@ -1,0 +1,12 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[14:09:58.228] PHASE ci BEGIN
+[14:09:58.357] default ci_count_edges_term: /Dev1/PFI0
+[14:09:58.420] count[0]=0.0
+[14:09:58.722] count[1]=0.0
+[14:09:59.023] count[2]=0.0
+[14:09:59.356] src /Dev1/PFI4: ERR DaqError: code=-200040
+[14:09:59.360] src /Dev1/100kHzTimebase: ERR DaqError: code=-200040
+[14:09:59.362] src /Dev1/20MHzTimebase: ERR DaqError: code=-200040
+[14:09:59.362] PHASE ci END

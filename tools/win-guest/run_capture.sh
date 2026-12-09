@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Host-side Phase-1 capture orchestrator.
+# Host-side capture orchestrator.
 # Captures usbmon1 (host bus 1) while the Windows guest drives the USB-6009
-# through VMware passthrough via NI-DAQmx. Root via ssh localhost + sudo -S.
+# through VMware passthrough via NI-DAQmx. Requires passwordless sudo.
 # Artifacts land in /var/tmp/usb6009-captures on the host (root-writable);
 # copy them out with fetch_captures.sh.
 set -u
@@ -9,8 +9,8 @@ KEY=~/.ssh/key.pem
 GUEST=sales@172.16.25.128
 OUT=/var/tmp/usb6009-captures
 DUR=${DUR:-60}
-SSHROOT() { ssh -i "$KEY" sam@localhost "cat ~/.ssh/pw.txt | sudo -S -p '' $*" 2>/dev/null; }
-SSHG() { ssh -i "$KEY" "$GUEST" "$@" 2>/dev/null; }
+SSHROOT() { sudo -p '' sh -c "$*"; }
+SSHG() { ssh -i "$KEY" "$GUEST" "$@"; }
 
 SSHROOT "mkdir -p $OUT && chmod 777 $OUT"
 LOGDIR=${LOGDIR:-/tmp/opencode/usb6009-captures}

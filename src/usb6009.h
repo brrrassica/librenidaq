@@ -78,6 +78,12 @@ void nidaq_usb6009_close(nidaq_usb6009 *dev);
  *   AI timed: preamble + rate config (sample divisor word, 0x2710 = 10000
  *     for 1 kS/s => 10 MHz timebase) + start 01 13 02 + stop 01 15 02,
  *     samples streamed raw 16-bit on EP2 IN.
+ *   AI timed, armed start (digital start trigger, digtrig2.pcapng): the
+ *     timed config chain, then arm 01 14 02 00 00 00 00 00 <E8> 00
+ *     (E8 = 0 rising edge, 1 falling) instead of start 01 13 02; the
+ *     stream-prep command 01 0a 02 00 00 00 is absent while armed. The
+ *     teardown's 01 0d follows 01 0c 02 03 by 2.0 s on armed tasks
+ *     (contiguous on plain ones).
  */
 
 /* Send a framed command on EP1 OUT and read the ACK on EP1 IN.
@@ -135,6 +141,26 @@ int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev);
 /* Nonzero while a continuous AI session is streaming (for shim-side
  * start/stop bookkeeping). */
 int nidaq_usb6009_cont_active(nidaq_usb6009 *dev);
+
+/* AI timed, armed with a digital edge start trigger (digtrig2.pcapng
+ * grammar): sends the shared timed config chain, then the 10-byte arm
+ * command (01 14 ... <edge>) instead of the 6-byte start (01 13), and
+ * without the EP2 stream-prep command; the device waits for the PFI0
+ * edge. falling_edge selects the captured edge word (0 rising, 1
+ * falling). */
+int  nidaq_usb6009_ai_timed_arm(nidaq_usb6009 *dev, unsigned rate_hz,
+                                unsigned n_chan, unsigned chan_lo,
+                                unsigned n_samples, int falling_edge);
+/* Armed-wait status polls: the captured ~64 ms 01 13 02 03 / 01 10 02 03
+ * pairs (no EP2 transfer posted) until timeout_ms elapses. */
+int  nidaq_usb6009_ai_armed_poll(nidaq_usb6009 *dev, unsigned timeout_ms);
+/* Teardown of an armed task: captured postamble 01 0b / 01 0c / 01 0c 02 03
+ * with the armed-only 2.0 s gap before 01 0d; blocks until 01 0d is sent.
+ * Clears the armed state; no-op when nothing is armed. */
+int  nidaq_usb6009_ai_armed_teardown(nidaq_usb6009 *dev);
+/* Nonzero while an armed start-trigger session is waiting (shim-side
+ * stop/clear bookkeeping). */
+int  nidaq_usb6009_ai_armed_active(nidaq_usb6009 *dev);
 
 /* Digital I/O port primitives (dio.pcapng). Direction mask: bit i = line i
  * is output (0xff = all 8 port0 lines out, 0xf0 = lines 4-7 out / 0-3 in).

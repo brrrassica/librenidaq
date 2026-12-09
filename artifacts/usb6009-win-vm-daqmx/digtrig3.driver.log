@@ -1,0 +1,14 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[13:42:42.576] PHASE digtrig3 BEGIN
+[13:42:42.742] ERR  digtrig3: DaqError: I/O type of the physical channel does not match the I/O type required for the virtual channel you are creating.
+
+Physical Channel Name: ctr0
+Virtual Channel Name: Dev1/ctr0
+I/O Type Required for Virtual Channel: DAQmx_Val_CO
+
+Task Name: _unnamedTask<0>
+
+Status Code: -200430
+[13:42:42.742] PHASE digtrig3 END

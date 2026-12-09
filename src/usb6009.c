@@ -21,6 +21,9 @@ struct nidaq_usb6009 {
     unsigned cont_credit_k;     /* credit commands sent so far */
     int cont_done;              /* current chunk completed */
     struct libusb_transfer *cont_t;
+    /* Armed start-trigger session (digtrig2.pcapng): config chain sent,
+     * device waiting for the PFI0 edge; no EP2 stream while armed. */
+    int armed;
 };
 
 int nidaq_usb6009_open(nidaq_usb6009 **out)
@@ -429,30 +432,30 @@ static const uint8_t POST4[] = { 0x01,0x0d,0x02,0x00,0x00,0x00 };
 static const uint8_t POLL_C[]  = { 0x01,0x13,0x02,0x03,0x00,0x00 };
 static const uint8_t POLL2_C[] = { 0x01,0x10,0x02,0x03,0x00,0x00 };
 
-int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
-                               unsigned n_chan, unsigned chan_lo,
-                               unsigned n_samples, uint16_t *codes,
-                               size_t max_codes, size_t *got)
+/* Shared timed-AI config chain (rounds 4/7: ai.pcapng, ai1ch.pcapng,
+ * digtrig2.pcapng): argument validation, the ~310 ms transition settle and
+ * the P1..P6 config commands. Returns 0 or <0; on success the device is
+ * configured and waits for the start (01 13) or arm (01 14) command. */
+static int ai_timed_config(nidaq_usb6009 *dev, unsigned rate_hz,
+                           unsigned n_chan, unsigned chan_lo,
+                           unsigned n_samples)
 {
-    if (dev == NULL || dev->handle == NULL || codes == NULL || got == NULL) {
+    if (dev == NULL || dev->handle == NULL) {
         return -1;
     }
     /* Captured templates: 2-channel finite (ai0:ai1, ai.pcapng) and
      * 1-channel finite ai0 / ai1 (ai1ch.pcapng). */
-    *got = 0;
     if ((n_chan != 1 && n_chan != 2) || (n_chan == 2 && chan_lo != 0) ||
         (n_chan == 1 && chan_lo > 1)) {
         return -1;  /* only captured channel sets */
     }
-    if (rate_hz == 0 || rate_hz > 24000000u || n_samples == 0 ||
-        (size_t)n_samples * n_chan > max_codes) {
+    if (rate_hz == 0 || rate_hz > 24000000u || n_samples == 0) {
         return -1;
     }
     uint32_t div24 = 24000000u / rate_hz;
     if (div24 < 500u || div24 > 0xfffff0u) {  /* 48 kS/s max, 24-bit field */
         return -1;                            /* observed range: 1000..240000 */
     }
-    unsigned nbytes = n_samples * n_chan * 2;
 
     /* Transition settle (ai.pcapng): after an on-demand session's postamble
      * (t=8.947), NI's own driver waits ~310 ms before the first timed config
@@ -500,6 +503,35 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     P5[8] = (uint8_t)(div24 >> 8);  P5[9] = (uint8_t)div24;
     uint8_t P6[] = { 0x01,0x0f,0x02,0x00, 0x00,0x00, 0x00,0x00,0x00,0x00 };
     P6[8] = (uint8_t)(n_samples >> 8); P6[9] = (uint8_t)n_samples;
+
+    if (nidaq_usb6009_cmd(dev, P1, p1_len) != 0 ||
+        nidaq_usb6009_cmd(dev, P2, sizeof(P2)) != 0 ||
+        nidaq_usb6009_cmd(dev, P3, sizeof(P3)) != 0 ||
+        nidaq_usb6009_cmd(dev, P4, sizeof(P4)) != 0 ||
+        nidaq_usb6009_cmd(dev, P5, sizeof(P5)) != 0 ||
+        nidaq_usb6009_cmd(dev, P6, sizeof(P6)) != 0) {
+        return -6;
+    }
+    return 0;
+}
+
+int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
+                               unsigned n_chan, unsigned chan_lo,
+                               unsigned n_samples, uint16_t *codes,
+                               size_t max_codes, size_t *got)
+{
+    if (dev == NULL || dev->handle == NULL || codes == NULL || got == NULL) {
+        return -1;
+    }
+    *got = 0;
+    if (n_samples == 0 || (size_t)n_samples * n_chan > max_codes) {
+        return -1;
+    }
+    unsigned nbytes = n_samples * n_chan * 2;
+    int rc = ai_timed_config(dev, rate_hz, n_chan, chan_lo, n_samples);
+    if (rc != 0) {
+        return rc;
+    }
     static const uint8_t START[] = { 0x01,0x13,0x02,0x00,0x00,0x00 };
     static const uint8_t STOP[]  = { 0x01,0x15,0x02,0x00,0x00,0x00 };
     static const uint8_t C118[]  = { 0x01,0x18,0x02,0x00,0x00,0x00 };
@@ -512,16 +544,8 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     static const uint8_t Q2[] = { 0x01,0x09,0x02,0x03,0x00,0x00 };
     static const uint8_t Q3[] = { 0x01,0x09,0x02,0x00,0x00,0x00 };
     static const uint8_t Q4[] = { 0x01,0x0a,0x02,0x00,0x00,0x00 };
-    static const uint8_t POLL[] = { 0x01,0x13,0x02,0x03,0x00,0x00 };
-    static const uint8_t POLL2[] = { 0x01,0x10,0x02,0x03,0x00,0x00 };
 
-    if (nidaq_usb6009_cmd(dev, P1, p1_len) != 0 ||
-        nidaq_usb6009_cmd(dev, P2, sizeof(P2)) != 0 ||
-        nidaq_usb6009_cmd(dev, P3, sizeof(P3)) != 0 ||
-        nidaq_usb6009_cmd(dev, P4, sizeof(P4)) != 0 ||
-        nidaq_usb6009_cmd(dev, P5, sizeof(P5)) != 0 ||
-        nidaq_usb6009_cmd(dev, P6, sizeof(P6)) != 0 ||
-        nidaq_usb6009_cmd(dev, START, sizeof(START)) != 0 ||
+    if (nidaq_usb6009_cmd(dev, START, sizeof(START)) != 0 ||
         nidaq_usb6009_cmd(dev, STOP, sizeof(STOP)) != 0 ||
         nidaq_usb6009_cmd(dev, C118, sizeof(C118)) != 0) {
         return -6;
@@ -573,8 +597,8 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
         if (done) {
             break;
         }
-        (void)cmd_status_ack(dev, POLL, sizeof(POLL));
-        (void)cmd_status_ack(dev, POLL2, sizeof(POLL2));
+        (void)cmd_status_ack(dev, POLL_C, sizeof(POLL_C));
+        (void)cmd_status_ack(dev, POLL2_C, sizeof(POLL2_C));
     }
     if (!done) {
         libusb_cancel_transfer(t);
@@ -601,6 +625,93 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     }
     free(buf);
     return transferred > 0 ? 0 : -9;
+}
+
+/* ---- Round 7: digital start trigger (digtrig2.pcapng) ------------------- */
+
+/* Captured armed start (digtrig2.pcapng frames 503-555): the plain timed
+ * config chain, then the 6-byte start command (01 13 02 00 00 00) REPLACED
+ * by the 10-byte arm command
+ *   01 14 02 00 00 00 00 00 <E> 00   (E = 0 rising edge, 1 falling)
+ * followed by the same 01 15 / 01 18 pair, the byte-budget frame
+ * 00 12 02 03 00 00 00 00 <2*n*nch> and 01 0f 02 03 / 01 09 02 03 /
+ * 01 09 02 00 -- but WITHOUT Q4 (01 0a 02 00 00 00): no EP2 stream exists
+ * until the trigger fires. */
+int nidaq_usb6009_ai_timed_arm(nidaq_usb6009 *dev, unsigned rate_hz,
+                               unsigned n_chan, unsigned chan_lo,
+                               unsigned n_samples, int falling_edge)
+{
+    int rc = ai_timed_config(dev, rate_hz, n_chan, chan_lo, n_samples);
+    if (rc != 0) {
+        return rc;
+    }
+    static const uint8_t STOP[] = { 0x01,0x15,0x02,0x00,0x00,0x00 };
+    static const uint8_t C118[] = { 0x01,0x18,0x02,0x00,0x00,0x00 };
+    uint8_t ARM[] = { 0x01,0x14,0x02,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00 };
+    ARM[8] = falling_edge ? 0x01 : 0x00;
+    unsigned nbytes = n_samples * n_chan * 2;
+    uint8_t P10[] = { 0x00,0x12,0x02,0x03, 0x00,0x00, 0x00,0x00,0x00,0x00 };
+    P10[6] = (uint8_t)(nbytes >> 24); P10[7] = (uint8_t)(nbytes >> 16);
+    P10[8] = (uint8_t)(nbytes >> 8);  P10[9] = (uint8_t)nbytes;
+    static const uint8_t Q1[] = { 0x01,0x0f,0x02,0x03,0x00,0x00 };
+    static const uint8_t Q2[] = { 0x01,0x09,0x02,0x03,0x00,0x00 };
+    static const uint8_t Q3[] = { 0x01,0x09,0x02,0x00,0x00,0x00 };
+
+    if (nidaq_usb6009_cmd(dev, ARM, sizeof(ARM)) != 0 ||
+        nidaq_usb6009_cmd(dev, STOP, sizeof(STOP)) != 0 ||
+        nidaq_usb6009_cmd(dev, C118, sizeof(C118)) != 0) {
+        return -6;
+    }
+    (void)send_framed(dev, P10, sizeof(P10));
+    (void)nidaq_usb6009_cmd(dev, Q1, sizeof(Q1));
+    (void)nidaq_usb6009_cmd(dev, Q2, sizeof(Q2));
+    (void)nidaq_usb6009_cmd(dev, Q3, sizeof(Q3));
+    dev->armed = 1;
+    return 0;
+}
+
+/* Armed wait (digtrig2.pcapng frames 799-1941): while an armed task waits
+ * for its trigger, the host runs the same ~64 ms status-poll pairs as the
+ * streaming wait -- 01 13 02 03 (16-B ACK, trailing 00000000 = trigger not
+ * fired) and 01 10 02 03 (standard 12-B ACK) -- with no EP2 transfer
+ * posted. Runs until timeout_ms elapses; the caller turns the timeout into
+ * the read error. */
+int nidaq_usb6009_ai_armed_poll(nidaq_usb6009 *dev, unsigned timeout_ms)
+{
+    if (dev == NULL || dev->handle == NULL || !dev->armed) {
+        return -1;
+    }
+    unsigned waited = 0;
+    while (waited < timeout_ms) {
+        usleep(64000);
+        waited += 64;
+        (void)cmd_status_ack(dev, POLL_C, sizeof(POLL_C));
+        (void)cmd_status_ack(dev, POLL2_C, sizeof(POLL2_C));
+    }
+    return 0;
+}
+
+/* Armed teardown (digtrig2.pcapng): 01 0b / 01 0c / 01 0c 02 03 run at
+ * stop/clear time, but 01 0d follows exactly 2.0 s later (5.247 -> 7.252,
+ * 9.849 -> 11.851, 14.322 -> 16.324); the plain-flow postamble is
+ * contiguous, so the gap is armed-only. Blocks until 01 0d is sent. */
+int nidaq_usb6009_ai_armed_teardown(nidaq_usb6009 *dev)
+{
+    if (dev == NULL || !dev->armed) {
+        return 0;
+    }
+    (void)cmd_status_ack(dev, POST1, sizeof(POST1));
+    (void)cmd_status_ack(dev, POST2, sizeof(POST2));
+    (void)cmd_status_ack(dev, POST3, sizeof(POST3));
+    usleep(2000000);
+    (void)cmd_status_ack(dev, POST4, sizeof(POST4));
+    dev->armed = 0;
+    return 0;
+}
+
+int nidaq_usb6009_ai_armed_active(nidaq_usb6009 *dev)
+{
+    return dev != NULL && dev->armed;
 }
 
 /* ---- Continuous AI (aicont.pcapng) -------------------------------------- */

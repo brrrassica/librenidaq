@@ -1,0 +1,7 @@
+[ok] cfg accepts all 8 terminal forms (any terminal, host-side) 
+[ok] start accepts only /Dev1/PFI0 startok=['/Dev1/PFI0']
+[ok] rejected terminals all -89120 codes={'/Dev1/PFI1': -89120, 'Dev1/PFI0': -89120, '/Dev1/port0/line0': -89120, 'Dev1/port0/line0': -89120, '/Dev1/port0/line4': -89120, '/Dev1/port1/line0': -89120, '/Dev1/Ctr0InternalOutput': -89120}
+[ok] armed rising: read timeout -200284 code=-200284
+[ok] armed falling: read timeout -200284 code=-200284
+[ok] DO line0 start + write accepted (1 sample) w=1
+FAILURES: 0

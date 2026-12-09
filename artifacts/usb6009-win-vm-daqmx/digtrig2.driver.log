@@ -1,0 +1,15 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[13:41:06.311] PHASE digtrig2 BEGIN
+[13:41:09.020] OK   start accepted: /Dev1/PFI0
+[13:41:09.096] ERR  start /Dev1/PFI1: DaqError: code=-89120
+[13:41:09.108] ERR  start Dev1/PFI0: DaqError: code=-89120
+[13:41:09.128] ERR  start /Dev1/port0/line0: DaqError: code=-89120
+[13:41:09.139] ERR  start Dev1/port0/line0: DaqError: code=-89120
+[13:41:09.157] ERR  start /Dev1/port0/line4: DaqError: code=-89120
+[13:41:09.171] ERR  start /Dev1/port1/line0: DaqError: code=-89120
+[13:41:09.186] ERR  start /Dev1/Ctr0InternalOutput: DaqError: code=-89120
+[13:41:11.277] read timeout rising (expected): DaqReadError: code=-200284
+[13:41:15.748] read timeout falling (expected): DaqReadError: code=-200284
+[13:41:18.058] PHASE digtrig2 END

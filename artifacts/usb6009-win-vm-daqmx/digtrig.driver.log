@@ -1,0 +1,41 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[13:38:24.073] PHASE digtrig BEGIN
+[13:38:24.123] OK   prop pfi_physical_chans = '<absent>'
+[13:38:24.123] OK   prop digital_trig_support = '<absent>'
+[13:38:24.181] OK   prop ai_trig_usage = [<TriggerUsage.START: 12491>]
+[13:38:24.181] OK   prop di_trig_usage = []
+[13:38:24.215] OK   trig source accepted: Dev1/PFI0
+[13:38:24.217] OK   trig source accepted: Dev1/PFI1
+[13:38:24.217] OK   trig source accepted: Dev1/port0/line0
+[13:38:24.219] OK   trig source accepted: Dev1/port0/line4
+[13:38:24.219] OK   trig source accepted: Dev1/port1/line0
+[13:38:24.263] ERR  trig term: DaqError: Source terminal to be routed could not be found on the device.
+
+Make sure the terminal name is valid for the specified device. Refer to Measurement & Automation Explorer for valid terminal names.
+
+Property: DAQmx_DigEdge_StartTrig_Src
+Property: DAQmx_DigEdge_StartTrig_Edge
+Source Device: Dev1
+Source Terminal: Dev1/PFI0
+
+Task Name: _unnamedTask<5>
+
+Status Code: -89120
+[13:38:24.265] read timeout rising (expected): DaqError: code=-89120
+[13:38:24.568] read timeout falling (expected): DaqError: code=-89120
+[13:38:24.913] OK   drive Dev1/port0/line0 low = 1
+[13:38:25.219] ERR  digtrig fire: DaqError: Source terminal to be routed could not be found on the device.
+
+Make sure the terminal name is valid for the specified device. Refer to Measurement & Automation Explorer for valid terminal names.
+
+Property: DAQmx_DigEdge_StartTrig_Src
+Property: DAQmx_DigEdge_StartTrig_Edge
+Source Device: Dev1
+Source Terminal: Dev1/PFI0
+
+Task Name: _unnamedTask<8>
+
+Status Code: -89120
+[13:38:25.219] PHASE digtrig END

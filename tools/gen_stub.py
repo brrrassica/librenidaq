@@ -39,6 +39,22 @@ SPECIAL = {
     }
     return -5001;  /* librenidaq: task table full */
 }""",
+    "DAQmxCfgDigEdgeStartTrig": """EXPORT int32_t DAQmxCfgDigEdgeStartTrig(
+    void *task, const char *trigger_source, int32_t trigger_edge)
+{
+    log_call("DAQmxCfgDigEdgeStartTrig");
+    lr_task *ts = task_lookup(task);
+    if (ts == NULL || trigger_source == NULL) {
+        return -5001;  /* librenidaq: bad arguments */
+    }
+    /* digtrig.pcapng / digtrig2.pcapng: cfg accepts any terminal with no
+     * device traffic; start-time routing validation (DAQmxStartTask)
+     * rejects the unroutable ones. Store and defer. */
+    snprintf(ts->trig_src, sizeof(ts->trig_src), "%s", trigger_source);
+    ts->trig_edge = trigger_edge;
+    ts->trig_set = 1;
+    return 0;
+}""",
     "DAQmxClearTask": """EXPORT int32_t DAQmxClearTask(void *task)
 {
     log_call("DAQmxClearTask");
@@ -48,12 +64,19 @@ SPECIAL = {
     }
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
-        if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
-            nidaq_usb6009_ai_cont_stop(dev);
+        if (dev != NULL) {
+            if (nidaq_usb6009_ai_armed_active(dev)) {
+                /* Round 7: armed teardown = captured postamble with the
+                 * 2.0 s gap before 01 0d (digtrig2.pcapng). */
+                nidaq_usb6009_ai_armed_teardown(dev);
+            } else if (nidaq_usb6009_cont_active(dev)) {
+                nidaq_usb6009_ai_cont_stop(dev);
+            }
         }
     }
     ts->used = 0;
     ts->started = 0;
+    ts->armed = 0;
     return 0;
 }""",
     "DAQmxSetRuntimeEnvironment": """EXPORT int32_t DAQmxSetRuntimeEnvironment(
@@ -723,6 +746,19 @@ SPECIAL = {
         if (dev == NULL) {
             return -5002;  /* librenidaq: USB-6009 not available */
         }
+        if (ts != NULL && ts->armed) {
+            /* Round 7 (digtrig2.pcapng): an armed task that never sees its
+             * trigger answers reads with the ~64 ms status-poll cadence
+             * (01 13 02 03 / 01 10 02 03, no EP2 stream) until the timeout
+             * expires -> DaqReadError -200284. The teardown runs at
+             * Stop/ClearTask. */
+            nidaq_usb6009_ai_armed_poll(
+                dev, timeout > 0.0 ? (unsigned)(timeout * 1000.0) : 0u);
+            if (read != NULL) {
+                *read = 0;
+            }
+            return -200284;
+        }
         if (ts != NULL && ts->n_ai > 0 && ts->timing_set
             && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
             /* Timed acquisition: captured templates are 1-channel (ai0 or
@@ -922,12 +958,44 @@ SPECIAL = {
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
+    if (ts->trig_set && strcmp(ts->trig_src, "/Dev1/PFI0") != 0) {
+        /* digtrig2.pcapng: start-trigger routing is validated host-side;
+         * every terminal except /Dev1/PFI0 fails with -89120 ("source
+         * terminal to be routed could not be found") and the device sees
+         * no traffic at all. */
+        return -89120;
+    }
     int started_before = ts->started;
     ts->started = 1;
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
         if (dev == NULL) {
             return -5002;
+        }
+        if (!started_before && ts->trig_set) {
+            /* Round 7 (digtrig2.pcapng): an armed task starts by sending
+             * the whole timed config chain, then the 10-byte arm command
+             * (01 14 ... edge) instead of the 6-byte start (01 13), and
+             * WITHOUT the EP2 stream-prep command (01 0a) -- the device
+             * waits for the PFI0 edge. Only the finite timed-AI template
+             * is captured. */
+            if (ts->n_ai > 0 && ts->timing_set && ts->sample_mode == 10178
+                && lr_timed_template_ok(ts)) {
+                unsigned chan_lo = 0;
+                if (ts->n_ai == 1) {
+                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+                }
+                int src = nidaq_usb6009_ai_timed_arm(
+                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo,
+                    (unsigned)ts->samps_per_chan,
+                    ts->trig_edge == 10171 /* Edge.FALLING */);
+                if (src != 0) {
+                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+                }
+                ts->armed = 1;
+            } else {
+                return -5005;  /* trigger on an uncaptured task template */
+            }
         }
         if (!started_before && ts->n_do > 0) {
             /* DO start preamble (dio.pcapng frames 1616-1626). */
@@ -971,10 +1039,17 @@ SPECIAL = {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
     ts->started = 0;
+    ts->armed = 0;
     if (usb_mode()) {
         nidaq_usb6009 *dev = usb_open();
-        if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
-            nidaq_usb6009_ai_cont_stop(dev);
+        if (dev != NULL) {
+            if (nidaq_usb6009_ai_armed_active(dev)) {
+                /* Round 7: armed teardown = captured postamble with the
+                 * 2.0 s gap before 01 0d (digtrig2.pcapng). */
+                nidaq_usb6009_ai_armed_teardown(dev);
+            } else if (nidaq_usb6009_cont_active(dev)) {
+                nidaq_usb6009_ai_cont_stop(dev);
+            }
         }
     }
     return 0;
@@ -1191,9 +1266,15 @@ SPECIAL = {
     "DAQmxWriteDigitalLines": """EXPORT int32_t DAQmxWriteDigitalLines(
     void *task, int32_t samples_per_channel, uint32_t auto_start,
     double timeout, int32_t data_layout, const uint8_t *data,
-    uint32_t array_size, int32_t *written, uint32_t *reserved)
+    int32_t *written, uint32_t *reserved)
 {
+    /* ABI (nidaqmx-python write_digital_lines argtypes): no array-size
+     * parameter -- the caller must supply n * lines_per_chan booleans
+     * (real DAQmx contract). An earlier array_size slot here swallowed
+     * the *written pointer (writes landed on the wire but reported 0,
+     * found in round 7). */
     (void)timeout;
+    (void)data_layout;
     (void)reserved;
     log_call("DAQmxWriteDigitalLines");
     lr_task *ts = task_lookup(task);
@@ -1223,15 +1304,9 @@ SPECIAL = {
         n_lines = 1;
     }
     int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    size_t max_idx = (size_t)n * n_lines;  /* caller contract: n*n_lines */
     if (!auto_start && !ts->started && !ts->timing_set) {
         return -200846;  /* NI: on-demand write to stopped task */
-    }
-    if (auto_start && !ts->started) {
-        int rc = lr_dio_do_start(dev, mask);
-        if (rc != 0) {
-            return rc;
-        }
-        ts->started = 1;
     }
     for (int32_t i = 0; i < n; i++) {
         uint32_t packed = 0;
@@ -1242,10 +1317,11 @@ SPECIAL = {
                 if (!(lm & (1u << b))) {
                     continue;
                 }
-                size_t idx = data_layout == 0
-                    ? (size_t)c * (uint32_t)n + (uint32_t)i
-                    : (size_t)i * n_lines + line;
-                if (idx < array_size && data[idx]) {
+                /* Bool-lines layout: one bool per line per sample (nidaqmx
+                 * passes exactly n * n_lines elements; identical for both
+                 * data layouts within our single-channel captured scope). */
+                size_t idx = (size_t)i * n_lines + line;
+                if (idx < max_idx && data[idx]) {
                     packed |= 1u << b;
                 }
                 line++;
@@ -1419,6 +1495,10 @@ typedef struct {{
     int32_t read_overwrite;     /* default 10252 OVERWRITE_UNREAD_SAMPLES */
     int32_t read_auto_start;
     int32_t write_relative_to;  /* default 10428 */
+    int trig_set;               /* DAQmxCfgDigEdgeStartTrig seen */
+    char trig_src[64];          /* trigger terminal, as passed */
+    int32_t trig_edge;          /* 10280 Edge.RISING, 10171 Edge.FALLING */
+    int armed;                  /* StartTask armed a triggered AI task */
 }} lr_task;
 
 static lr_task lr_tasks[LR_MAX_TASKS];
@@ -1618,11 +1698,14 @@ static int lr_dio_do_start(nidaq_usb6009 *dev, uint8_t mask)
     if (rc != 0) {{
         return -5007;  /* librenidaq: DIO transport error */
     }}
-    rc = nidaq_usb6009_dio_write_port(dev, v);
+    /* Round-7 fix (digtrig.pcapng frames 469-483): the preamble's
+     * write-back is the port read masked to the task's lines (0x01 for a
+     * line0 task, the whole byte for a port task), not the raw read. */
+    rc = nidaq_usb6009_dio_write_port(dev, (uint8_t)(v & mask));
     if (rc != 0) {{
         return -5007;
     }}
-    lr_dio_out = v;
+    lr_dio_out = v & mask;
     uint8_t nd = lr_dio_dir | mask;
     if (nd != lr_dio_dir) {{
         rc = nidaq_usb6009_dio_set_dir(dev, nd);
