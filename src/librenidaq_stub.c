@@ -1896,7 +1896,16 @@ EXPORT int32_t DAQmxReadDigitalLines(
         }
         ts->started = 1;
     }
-    int32_t n = samples_per_channel <= 0 ? 1 : samples_per_channel;
+    uint32_t per = ts->n_di ? ts->n_di : 1u;
+    uint32_t want = samples_per_channel < 0
+        ? (uint32_t)(array_size / per) : (uint32_t)samples_per_channel;
+    if ((size_t)want * per > array_size) {
+        want = (uint32_t)(array_size / per);
+    }
+    if (want > (uint32_t)INT32_MAX) {
+        want = (uint32_t)INT32_MAX;
+    }
+    int32_t n = (int32_t)want;
     int32_t done = 0;
     for (; done < n; done++) {
         uint8_t v = 0;
@@ -1994,8 +2003,8 @@ EXPORT int32_t DAQmxReadDigitalU32(
     }
     uint32_t want = samples_per_channel < 0
         ? 1u : (uint32_t)samples_per_channel;
-    if (want > array_size) {
-        want = array_size;
+    if (ts->n_di > 0 && (size_t)want * ts->n_di > array_size) {
+        want = (uint32_t)(array_size / ts->n_di);
     }
     uint32_t n = 0;
     for (; n < want; n++) {
@@ -2532,12 +2541,20 @@ EXPORT int32_t DAQmxWriteAnalogF64(
         }
         int32_t w = 0;
         if (n_ao >= 2) {
+            if (n_ao > 2) {
+                return -5001;  /* librenidaq: USB-6009 has only ao0/ao1 */
+            }
             for (int32_t i = 0; i < samples_per_channel; i++) {
-                for (uint32_t c = 0; c < n_ao && c < 2; c++) {
+                for (uint32_t c = 0; c < n_ao; c++) {
                     double v = data_layout == 0
                         ? data[(size_t)c * samples_per_channel + i]
                         : data[(size_t)i * n_ao + c];
-                    if (nidaq_usb6009_ao_write(dev, c, v, NULL) != 0) {
+                    int idx = chan_index(ts->ao_chans[c]);
+                    unsigned hw = idx < 0 ? c : (unsigned)idx;
+                    if (hw > 1) {
+                        return -5001;  /* librenidaq: bad physical AO channel */
+                    }
+                    if (nidaq_usb6009_ao_write(dev, hw, v, NULL) != 0) {
                         return -5003;  /* librenidaq: AO transport error */
                     }
                 }
