@@ -6,7 +6,7 @@ Run with LIBRENIDAQ_USB=1 on the host with the USB-6009 present.
 import ctypes.util
 import os
 
-ROOT = "/home/sam/projects/librenidaq"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _real = ctypes.util.find_library
 
 def _find(name):
