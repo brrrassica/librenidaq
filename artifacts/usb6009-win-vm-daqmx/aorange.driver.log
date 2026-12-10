@@ -1,0 +1,10 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[09:11:47.707] PHASE aorange BEGIN
+[09:11:47.864] OK   aorange ao-pm10-default: mn=-10.0 mx=10.0 accepted
+[09:11:47.868] OK   aorange ao-pm10-explicit: mn=-10.0 mx=10.0 accepted
+[09:11:47.870] OK   aorange ao-pm5: mn=-5.0 mx=5.0 accepted
+[09:11:47.872] OK   aorange ao-0-5-baseline: mn=0.0 mx=5.0 accepted
+[09:11:47.874] OK   aorange ao-0-10: mn=0.0 mx=10.0 accepted
+[09:11:47.874] PHASE aorange END

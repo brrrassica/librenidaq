@@ -30,9 +30,9 @@ wire facts).
 | DIO read | CreateDIChan + ReadDigitalU32/Lines | yes | **real** (port reads, host-side line masking, dir changes) | dio.pcapng, dio-run.pcapng, round6-abi.log | 6 done |
 | Digital start trigger | CfgDigEdgeStartTrig | yes | **real** (armed timed-AI grammar, /Dev1/PFI0-only validation, 2 s armed teardown) | digtrig.pcapng, digtrig2.pcapng, digtrig-run.pcapng, round7-abi.log | 7 done |
 | Counters (CI edge count) | CreateCICountEdgesChan + ReadCounter* | yes (2 x 32-bit) | **real** (ctr0 on-demand edge count; FALLING+COUNT_UP only, /Dev1/PFI0 source, CO refused -200430) | ci.pcapng, ci-run.pcapng, round8-abi.log | 8 done |
-| AO waveform (timed) | CfgSampClkTiming on AO task | yes (150 S/s max) | absent | **no capture** -> needs VM | 9 |
-| Analog triggers | CfgAnlgEdge*/Window*StartTrig | yes (APFI0/1) | absent | **no capture** -> needs VM | 9 |
-| AI ranges ±1 V, ±20 V etc. | min/max in CreateAIVoltageChan | yes | ignored (±5 V template only) | **no capture** -> needs VM | 9 |
+| AO waveform (timed) | CfgSampClkTiming on AO task | **no** (OnDemand only: SampTimingType refusal) | refused (-200077 at cfg; -5006 honest refusal for buffered writes) | ao.pcapng (timed attempt), aorange/aowrite.pcapng | 9 done |
+| Analog triggers | CfgAnlgEdge*/Window*StartTrig | **no** (StartTrig_Type = DigEdge/None only) | refused (-200077 at cfg, zero traffic) | anltrig.pcapng, anltrig_probe.py | 9 done |
+| AI ranges ±1 V, ±20 V etc. | min/max in CreateAIVoltageChan | device runs ±10 V only (config frame constant) | **real host-side surface** (in-envelope accepted; outside [-10, 10] -> -200077, min>=max -> -200082, zero traffic) | airange.pcapng, round9-run.pcapng, round9-abi.log | 9 done |
 | Multi-unit scales | CreateLinScale, Scale* APIs | n/a | absent | none needed (host math) | backlog |
 | Specialized AI (RTD, TC, bridge...) | CreateAI{Rtd,Thrmcpl,...}Chan | no (needs external hardware) | canned name-recording | n/a | out of scope |
 | TEDS, watchdogs, network devices, CDAQ sync, self-cal | DAQmxConfigureTEDS, ControlWatchdogTask, ... | no | canned/absent | n/a | out of scope |
@@ -154,8 +154,45 @@ wire facts).
   reads, CO refusal), `ci-run.pcapng` (usbmon of the live run; all 6
   wire exchanges byte-identical to the NI capture, error checks leave
   zero traffic).
-- **Round 9**: AO waveform (timed) / analog triggers / AI ranges still
-  need new captures (VM).
+- **Round 9 — AI ranges, analog triggers, AO range/timing surfaces.** ✅
+  **done**: three VM capture rounds (airange / anltrig / aorange+aowrite)
+  settled all three round-9 questions, and every answer turned out to be
+  host-side surface with zero new wire commands:
+  - **AI min/max never reaches the device.** The 22-byte channel-config
+    frame is byte-identical for ±1/±2/±5/±10/±0.5 requests
+    (`0110 0202 … 2710 ffffd8f0 …` — ±10 V in mV; the device runs its
+    only range and NI reports true volts regardless, which the driver
+    log confirms: a floating input reads 0.0097 V under ±1 and 0.0148 V
+    under ±10). Create-time validation only: outside [-10, 10] refused
+    -200077 (DAQmx_AI_Min/-Max envelope), min >= max refused -200082;
+    both with zero traffic. Shim: `DAQmxCreateAIVoltageChan` range check.
+  - **Analog start triggers do not exist on this device.** Every
+    candidate source (Dev1/ai0, /Dev1/ai0, Dev1/ai1, /Dev1/APFI0,
+    /Dev1/PFI0) fails -200077 at cfg with zero bulk traffic; the probe
+    (`anltrig_probe.py`) documents the reason: `DAQmx_StartTrig_Type`
+    Possible Values = `DAQmx_Val_DigEdge, DAQmx_Val_None`. AnlgEdge and
+    AnlgWin both refused; hysteresis (0x1395) is unreachable. Shim:
+    `DAQmxCfgAnlgEdgeStartTrig`/`DAQmxCfgAnlgWindowStartTrig` -> -200077.
+    (The parity matrix previously guessed "hw: yes (APFI0/1)" from the
+    spec sheet — the capture corrects it.)
+  - **AO range is lazy.** Create accepts ANY min/max with zero traffic
+    (aorange.pcapng holds zero device frames — the old "±10 refused
+    -200077" note in phase_ao was a misattributed SampTimingType
+    refusal); the first WRITE enforces the envelope: AO_Max outside
+    [0, 5] fails -200077 on `DAQmx_AO_Max` (aowrite.pcapng). The
+    in-range wire grammar is unchanged: 2.5 V -> `010e 0221 0000 07e8`,
+    code 2024 = the round-2 empirical model (813.25·V − 9.25). Shim:
+    create stores the range, scalar/buffered writes check it lazily.
+  - **AO timed** stays a cfg-time refusal (`DAQmx_SampTimingType`
+    allows only OnDemand; ao.pcapng) — shim now refuses at
+    `DAQmxCfgSampClkTiming` on AO-only tasks (-200077) and keeps the
+    -5006 honest refusal for buffered writes.
+  Live evidence: `round9-abi.log` (12/12: range create matrix, ±20 /
+  swapped refusals, range-independent loopback volts, 4 analog-trigger
+  refusals, AO create/lazy-write/timing surfaces), `round9-run.pcapng`
+  (usbmon of the live run: 32-frame AI flow byte-identical to
+  airange.pcapng, AO write byte-identical to aowrite.pcapng, error
+  checks leave zero traffic).
 
 ## Current live-verified status
 
@@ -182,3 +219,11 @@ wire facts).
   ci.pcapng; FALLING+COUNT_UP-only create, /Dev1/PFI0-only source and
   CO refusal -200430 reproduce the probe surface with zero traffic
   (`round8-abi.log`, `ci-run.pcapng`).
+- AI ranges / analog triggers / AO surfaces: round 9 — AI min/max is
+  host-side only (device config frame constant ±10 V; NI reports true
+  volts under every range); analog start triggers don't exist
+  (StartTrig_Type = DigEdge/None only, cfg-time -200077, zero traffic);
+  AO range enforced lazily at the first write (AO_Max ∈ [0, 5]),
+  AO timed refused at cfg (OnDemand only). Live 12/12 with the 32-frame
+  AI flow and the AO write byte-identical to NI (`round9-abi.log`,
+  `round9-run.pcapng`).

@@ -1,0 +1,11 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[09:02:45.288] PHASE anltrig BEGIN
+[09:02:45.558] ERR  anlg start Dev1/ai0: DaqError: code=-200077
+[09:02:45.560] ERR  anlg start /Dev1/ai0: DaqError: code=-200077
+[09:02:45.562] ERR  anlg start Dev1/ai1: DaqError: code=-200077
+[09:02:45.564] ERR  anlg start /Dev1/APFI0: DaqError: code=-200077
+[09:02:45.566] ERR  anlg start /Dev1/PFI0: DaqError: code=-200077
+[09:02:45.568] NO start-valid analog trigger source
+[09:02:45.568] PHASE anltrig END

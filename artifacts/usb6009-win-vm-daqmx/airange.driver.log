@@ -1,0 +1,37 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[09:01:51.036] PHASE airange BEGIN
+[09:01:51.232] OK   airange pm1 read = 0.009703216727732666
+[09:01:51.232] airange pm1: mn=-1.0 mx=1.0 -> 0.0097
+[09:01:51.545] OK   airange pm2 read = 0.009703216727732666
+[09:01:51.547] airange pm2: mn=-2.0 mx=2.0 -> 0.0097
+[09:01:51.858] OK   airange pm5 read = 0.014806257266823053
+[09:01:51.858] airange pm5: mn=-5.0 mx=5.0 -> 0.0148
+[09:01:52.169] OK   airange pm10 read = 0.014806257266823053
+[09:01:52.169] airange pm10: mn=-10.0 mx=10.0 -> 0.0148
+[09:01:52.518] ERR  airange pm20 read: DaqError: Requested value is not a supported value for this property. The property value may be invalid because it conflicts with another property.
+
+Property: DAQmx_AI_Min
+Requested Value: -20.0
+Maximum Value:  10.0
+Minimum Value: -10.0
+Channel Name: Dev1/ai0
+
+Task Name: _unnamedTask<4>
+
+Status Code: -200077
+[09:01:52.822] ERR  airange invalid-swapped read: DaqError: Minimum is greater than or equal to the maximum. Ensure the maximum value is greater than the minimum value. If using a custom scale, ensure that the scaled maximum is greater than the scaled minimum.
+
+Property: DAQmx_AI_Min
+Corresponding Value: -1.0
+Property: DAQmx_AI_Max
+Corresponding Value: -1.0
+Channel Name: Dev1/ai0
+
+Task Name: _unnamedTask<5>
+
+Status Code: -200082
+[09:01:53.133] OK   airange out-of-set read = 0.0173577775363718
+[09:01:53.133] airange out-of-set: mn=-0.5 mx=0.5 -> 0.0174
+[09:01:53.435] PHASE airange END

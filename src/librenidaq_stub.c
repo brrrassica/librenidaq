@@ -45,6 +45,8 @@ typedef struct {
     char trig_src[64];          /* trigger terminal, as passed */
     int32_t trig_edge;          /* 10280 Edge.RISING, 10171 Edge.FALLING */
     int armed;                  /* StartTask armed a triggered AI task */
+    double ao_min;              /* requested AO range (host-side only) */
+    double ao_max;              /* enforced lazily at the first write */
     int ci_set;                 /* DAQmxCreateCICountEdgesChan seen */
     char ci_chan[LR_CHAN_LEN];  /* short name: "ctr0" */
     int32_t ci_edge;            /* 10171 Edge.FALLING (device: only) */
@@ -426,10 +428,21 @@ EXPORT int32_t DAQmxCfgAnlgEdgeRefTrig(void)
     log_call("DAQmxCfgAnlgEdgeRefTrig");
     return default_rc();
 }
-EXPORT int32_t DAQmxCfgAnlgEdgeStartTrig(void)
+EXPORT int32_t DAQmxCfgAnlgEdgeStartTrig(
+    void *task, const char *trigger_source, int32_t trigger_slope,
+    double trigger_level)
 {
+    (void)task;
+    (void)trigger_source;
+    (void)trigger_slope;
+    (void)trigger_level;
     log_call("DAQmxCfgAnlgEdgeStartTrig");
-    return default_rc();
+    /* Round 9 (anltrig.pcapng + guest probe): the USB-6009 has no analog
+     * start trigger. DAQmx_StartTrig_Type offers only
+     * DAQmx_Val_DigEdge / DAQmx_Val_None, so AnlgEdge is refused -200077
+     * at cfg time with zero bulk traffic (the capture shows 6 EP0
+     * control frames and no data endpoints). */
+    return -200077;
 }
 EXPORT int32_t DAQmxCfgAnlgMultiEdgeRefTrig(void)
 {
@@ -446,10 +459,19 @@ EXPORT int32_t DAQmxCfgAnlgWindowRefTrig(void)
     log_call("DAQmxCfgAnlgWindowRefTrig");
     return default_rc();
 }
-EXPORT int32_t DAQmxCfgAnlgWindowStartTrig(void)
+EXPORT int32_t DAQmxCfgAnlgWindowStartTrig(
+    void *task, const char *trigger_source, int32_t trigger_when,
+    double window_top, double window_bottom)
 {
+    (void)task;
+    (void)trigger_source;
+    (void)trigger_when;
+    (void)window_top;
+    (void)window_bottom;
     log_call("DAQmxCfgAnlgWindowStartTrig");
-    return default_rc();
+    /* Round 9: the same StartTrig_Type restriction as the edge variant
+     * (AnlgWin refused -200077 like AnlgEdge, zero traffic). */
+    return -200077;
 }
 EXPORT int32_t DAQmxCfgBurstHandshakingTimingExportClock(void)
 {
@@ -521,6 +543,12 @@ EXPORT int32_t DAQmxCfgSampClkTiming(
     lr_task *ts = task_lookup(task);
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
+    }
+    if (ts->n_ai == 0 && ts->n_ao > 0) {
+        /* Round 9 (ao.pcapng, phase_ao timed attempt): an AO-only task
+         * refuses the sample clock at cfg time -- DAQmx_SampTimingType
+         * allows only OnDemand on this device -- with zero traffic. */
+        return -200077;
     }
     ts->timing_set = 1;
     ts->rate = rate;
@@ -775,12 +803,22 @@ EXPORT int32_t DAQmxCreateAIVoltageChan(
     double min_val, double max_val, int32_t units, const char *scale)
 {
     (void)name;
-    (void)min_val;
-    (void)max_val;
     (void)units;
     (void)scale;
     log_call("DAQmxCreateAIVoltageChan");
     lr_task *ts = task_lookup(task);
+    /* Round 9 (airange.pcapng + driver log): the device AI range is
+     * fixed +-10 V -- the wire channel-config frame is byte-identical
+     * for +-1/+-2/+-5/+-10/+-0.5 requests (0x2710/0xd8f0 mV words) and
+     * NI reports true volts regardless, so min/max is host-side only.
+     * Out-of-envelope requests are refused -200077 at create with zero
+     * traffic (DAQmx_AI_Min allows [-10, 10]); min >= max is -200082. */
+    if (min_val < -10.0 || max_val > 10.0) {
+        return -200077;
+    }
+    if (min_val >= max_val) {
+        return -200082;
+    }
     if (ts != NULL) {
         task_add_chan(physical_channel, ts->ai_chans, &ts->n_ai);
     }
@@ -815,13 +853,16 @@ EXPORT int32_t DAQmxCreateAOVoltageChan(
     double min_val, double max_val, int32_t units, const char *scale)
 {
     (void)name;
-    (void)min_val;
-    (void)max_val;
     (void)units;
     (void)scale;
     log_call("DAQmxCreateAOVoltageChan");
     lr_task *ts = task_lookup(task);
+    /* Round 9 (aorange/aowrite.pcapng): range is accepted at create with
+     * zero traffic; the envelope (AO_Max in [0, 5]) is enforced LAZILY at
+     * the first write (-200077 there). Store it for the write check. */
     if (ts != NULL) {
+        ts->ao_min = min_val;
+        ts->ao_max = max_val;
         task_add_chan(physical_channel, ts->ao_chans, &ts->n_ao);
     }
     if (physical_channel != NULL) {
@@ -2809,6 +2850,11 @@ EXPORT int32_t DAQmxWriteAnalogF64(
         int idx = chan_index(ts->ao_chans[0]);
         ao_chan = idx < 0 ? 0u : (unsigned)idx;
         n_ao = ts->n_ao;
+        /* Round 9 (aowrite.pcapng): lazy AO range envelope, as in the
+         * scalar write -- refused before any traffic. */
+        if (ts->ao_max > 5.0 || ts->ao_min < 0.0) {
+            return -200077;
+        }
     }
     if (usb_mode()) {
         if (ts != NULL && ts->timing_set
@@ -2884,6 +2930,14 @@ EXPORT int32_t DAQmxWriteAnalogScalarF64(
         if (ts->timing_set
             && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
             return -5006;  /* hardware-timed AO: no capture evidence yet */
+        }
+        /* Round 9 (aowrite.pcapng): the AO range envelope is enforced at
+         * the first write, not at create -- AO_Max outside [0, 5] fails
+         * -200077 (DAQmx_AO_Max) with zero traffic; the value itself is
+         * not range-checked against min/max (2.5 V under +-10 fails on
+         * the property alone). */
+        if (ts->ao_max > 5.0 || ts->ao_min < 0.0) {
+            return -200077;
         }
     }
     if (usb_mode()) {

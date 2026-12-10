@@ -504,6 +504,237 @@ def phase_ci():
     log("PHASE ci END")
 
 
+def phase_airange():
+    """AI voltage-range grammar (parity round 9).
+
+    All prior AI captures used the +-10 V default.  Probe the full range
+    set on-demand (zero risk: on-demand reads never wedge the device) and
+    one out-of-set probe: create config words on the wire are expected to
+    encode min/max; invalid combos are refused host-side (Possible
+    Values) with no traffic.
+    """
+    log("PHASE airange BEGIN")
+    import nidaqmx.constants as C
+    ranges = [
+        (-1.0, 1.0, "pm1"), (-2.0, 2.0, "pm2"), (-5.0, 5.0, "pm5"),
+        (-10.0, 10.0, "pm10"), (-20.0, 20.0, "pm20"),
+        (-1.0, -1.0, "invalid-swapped"), (-0.5, 0.5, "out-of-set"),
+    ]
+    for mn, mx, name in ranges:
+        try:
+            with nidaqmx.Task() as t:
+                t.ai_channels.add_ai_voltage_chan(
+                    f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+                    min_val=mn, max_val=mx)
+                data = safe(f"airange {name} read", lambda: t.read())
+                if data is not None:
+                    log(f"airange {name}: mn={mn} mx={mx} -> {data:.4f}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  airange {name}: {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)}")
+    log("PHASE airange END")
+
+
+def phase_anltrig():
+    """Analog start triggers, armed grammar + fire path (parity round 9).
+
+    AO0 is wired to AI0 (loopback-sweep.txt), so the fire path is
+    capturable: arm an AI task with an analog edge trigger sourced from
+    ai0, then drive ao0 across the level.  Also probe the analog window
+    trigger (ENTERING/LEAVING) and hysteresis (SetTrigAttribute 0x1395).
+    """
+    log("PHASE anltrig BEGIN")
+    import nidaqmx.constants as C
+
+    def arm_anlg(t, src, slope, level, n=100):
+        t.ai_channels.add_ai_voltage_chan(
+            f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+            min_val=-10, max_val=10)
+        t.timing.cfg_samp_clk_timing(
+            1000.0, sample_mode=C.AcquisitionType.FINITE, samps_per_chan=n)
+        t.triggers.start_trigger.cfg_anlg_edge_start_trig(
+            src, trigger_slope=slope, trigger_level=level)
+
+    # 1) Start-time validation of candidate sources (cfg accepts anything;
+    #    StartTask validates - expect ai-channel sources only).
+    cands = [f"{DEV}/ai0", f"/{DEV}/ai0", f"{DEV}/ai1", f"/{DEV}/APFI0",
+             f"/{DEV}/PFI0"]
+    startok = []
+    for c in cands:
+        try:
+            with nidaqmx.Task() as t:
+                arm_anlg(t, c, C.Slope.RISING, 2.0, n=10)
+                t.start()
+                t.stop()
+            startok.append(c)
+            log(f"OK   anlg start accepted: {c}")
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  anlg start {c}: {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)}")
+    if not startok:
+        log("NO start-valid analog trigger source")
+        log("PHASE anltrig END")
+        return
+    src = startok[0]
+
+    # 2) Armed, nothing drives -> read timeout (captures the armed config
+    #    chain + arm word for both slopes).
+    for slope, name in ((C.Slope.RISING, "rising"), (C.Slope.FALLING, "falling")):
+        try:
+            with nidaqmx.Task() as t:
+                arm_anlg(t, src, slope, 2.0)
+                try:
+                    data = t.read(number_of_samples_per_channel=100, timeout=2.0)
+                    log(f"UNEXPECTED anlg data ({name}): n={len(data)}")
+                except Exception as e:  # noqa: BLE001
+                    log(f"anlg read timeout {name} (expected): "
+                        f"{type(e).__name__}: code={getattr(e, 'error_code', None)}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  anltrig arm {name}: {type(e).__name__}: {e}")
+
+    # 3) Hysteresis variant (set_trig_attribute_double 0x1395 after cfg).
+    try:
+        with nidaqmx.Task() as t:
+            arm_anlg(t, src, C.Slope.RISING, 2.0)
+            t.triggers.start_trigger.anlg_edge_hyst = 0.5
+            try:
+                t.read(number_of_samples_per_channel=100, timeout=2.0)
+            except Exception as e:  # noqa: BLE001
+                log(f"hyst read timeout (expected): {type(e).__name__}: "
+                    f"code={getattr(e, 'error_code', None)}")
+            time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  anltrig hyst: {type(e).__name__}: {e}")
+
+    # 4) Window trigger variants (ENTERING + LEAVING), armed timeout.
+    for when, name in ((C.WindowTriggerCondition1.ENTERING_WINDOW, "entering"),
+                       (C.WindowTriggerCondition1.LEAVING_WINDOW, "leaving")):
+        try:
+            with nidaqmx.Task() as t:
+                t.ai_channels.add_ai_voltage_chan(
+                    f"{DEV}/ai0", terminal_config=C.TerminalConfiguration.RSE,
+                    min_val=-10, max_val=10)
+                t.timing.cfg_samp_clk_timing(
+                    1000.0, sample_mode=C.AcquisitionType.FINITE,
+                    samps_per_chan=100)
+                t.triggers.start_trigger.cfg_anlg_window_start_trig(
+                    3.0, 1.0, trigger_source=src, trigger_when=when)
+                try:
+                    t.read(number_of_samples_per_channel=100, timeout=2.0)
+                except Exception as e:  # noqa: BLE001
+                    log(f"window {name} read timeout (expected): "
+                        f"{type(e).__name__}: code={getattr(e, 'error_code', None)}")
+                time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  anltrig window {name}: {type(e).__name__}: {e}")
+
+    # 5) Fire path: drive ao0 across the level while armed on ai0.
+    try:
+        with nidaqmx.Task() as ao:
+            ao.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0",
+                                               min_val=0.0, max_val=5.0)
+            safe("ao0 baseline 0.0 V", lambda: ao.write(0.0))
+            time.sleep(0.3)
+            with nidaqmx.Task() as t:
+                arm_anlg(t, src, C.Slope.RISING, 2.5)
+                t.start()
+                log(f"armed anlg rising 2.5 V on {src}; firing ao0 0->4 V")
+                time.sleep(0.3)
+                safe("ao0 fire 4.0 V", lambda: ao.write(4.0))
+                data = safe("post-trigger read",
+                            lambda: t.read(number_of_samples_per_channel=100,
+                                           timeout=3.0))
+                if data:
+                    log(f"post-trigger data n={len(data)} first5={data[:5]}")
+                time.sleep(0.2)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  anltrig fire rising: {type(e).__name__}: {e}")
+    try:
+        with nidaqmx.Task() as ao:
+            ao.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0",
+                                               min_val=0.0, max_val=5.0)
+            safe("ao0 baseline 4.0 V", lambda: ao.write(4.0))
+            time.sleep(0.3)
+            with nidaqmx.Task() as t:
+                arm_anlg(t, src, C.Slope.FALLING, 2.5)
+                t.start()
+                log(f"armed anlg falling 2.5 V on {src}; firing ao0 4->0.5 V")
+                time.sleep(0.3)
+                safe("ao0 fire 0.5 V", lambda: ao.write(0.5))
+                data = safe("post-trigger read",
+                            lambda: t.read(number_of_samples_per_channel=100,
+                                           timeout=3.0))
+                if data:
+                    log(f"post-trigger data n={len(data)} first5={data[:5]}")
+                time.sleep(0.2)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  anltrig fire falling: {type(e).__name__}: {e}")
+    log("PHASE anltrig END")
+
+
+def phase_aorange():
+    """AO voltage-range grammar (parity round 9).
+
+    phase_ao evidence says AO is 0..5 V only, with +-10 V defaults refused
+    -200077 (probe evidence, device-safe: host-side property validation).
+    Capture the refusal message + confirm zero traffic.
+    """
+    log("PHASE aorange BEGIN")
+    import nidaqmx.constants as C
+    ranges = [
+        (-10.0, 10.0, "ao-pm10-default"),
+        (-10.0, 10.0, "ao-pm10-explicit"),
+        (-5.0, 5.0, "ao-pm5"),
+        (0.0, 5.0, "ao-0-5-baseline"),
+        (0.0, 10.0, "ao-0-10"),
+    ]
+    for mn, mx, name in ranges:
+        try:
+            with nidaqmx.Task() as t:
+                t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0",
+                                                  min_val=mn, max_val=mx)
+                log(f"OK   aorange {name}: mn={mn} mx={mx} accepted")
+        except Exception as e:  # noqa: BLE001
+            log(f"ERR  aorange {name}: {type(e).__name__}: "
+                f"code={getattr(e, 'error_code', None)} "
+                f"msg={str(e).splitlines()[0] if str(e) else ''}")
+            props = [ln for ln in str(e).splitlines()
+                     if "Property:" in ln or "Possible Values:" in ln
+                     or "Requested Value:" in ln]
+            for p in props:
+                log(f"     {p.strip()}")
+            time.sleep(0.2)
+    log("PHASE aorange END")
+
+
+def phase_aowrite():
+    """AO on-demand write with a +-10 V range (parity round 9 follow-up).
+
+    aorange showed range is accepted on create (the old 'AO 0..5 only,
+    -200077' note was a misattributed SampTimingType refusal).  One 2.5 V
+    write under +-10 range reveals whether NI's DAC code depends on the
+    requested range (device DAC is physically 0..5 V).
+    """
+    log("PHASE aowrite BEGIN")
+    import nidaqmx.constants as C
+    try:
+        with nidaqmx.Task() as t:
+            t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0",
+                                              min_val=-10.0, max_val=10.0)
+            safe("aowrite pm10 2.5 V", lambda: t.write(2.5))
+            time.sleep(0.3)
+        with nidaqmx.Task() as t:
+            t.ao_channels.add_ao_voltage_chan(f"{DEV}/ao0",
+                                              min_val=0.0, max_val=5.0)
+            safe("aowrite 0-5 2.5 V (comparison)", lambda: t.write(2.5))
+            time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001
+        log(f"ERR  aowrite: {type(e).__name__}: {e}")
+    log("PHASE aowrite END")
+
+
 PHASES = {
     "enumerate": phase_enumerate,
     "reset": phase_reset,
@@ -516,6 +747,10 @@ PHASES = {
     "digtrig2": phase_digtrig2,
     "digtrig3": phase_digtrig3,
     "ci": phase_ci,
+    "airange": phase_airange,
+    "anltrig": phase_anltrig,
+    "aorange": phase_aorange,
+    "aowrite": phase_aowrite,
 }
 
 

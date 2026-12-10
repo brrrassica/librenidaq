@@ -1,0 +1,17 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[09:13:16.810] PHASE aowrite BEGIN
+[09:13:16.979] ERR  aowrite pm10 2.5 V: DaqError: Requested value is not a supported value for this property. The property value may be invalid because it conflicts with another property.
+
+Property: DAQmx_AO_Max
+Requested Value:  10.0
+Maximum Value:  5.0
+Minimum Value:  0.0
+Channel Name: Dev1/ao0
+
+Task Name: _unnamedTask<0>
+
+Status Code: -200077
+[09:13:17.292] OK   aowrite 0-5 2.5 V (comparison) = 1
+[09:13:17.593] PHASE aowrite END

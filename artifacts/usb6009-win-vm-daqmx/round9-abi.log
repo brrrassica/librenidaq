@@ -1,0 +1,15 @@
+[ok] AI range create matrix: in-envelope accepted {(-1.0, 1.0): 0, (-2.0, 2.0): 0, (-5.0, 5.0): 0, (-10.0, 10.0): 0, (-0.5, 0.5): 0}
+[ok] AI +-20 refused -200077 
+[ok] AI min>=max refused -200082 
+[ok] AI on-demand reads succeed under +-10 and +-1 [0.021550037009293106, 0.011366912610336113]
+[ok] loopback voltage range-independent (|diff| < 50 mV) 0.0216 vs 0.0114
+[ok] analog edge cfg (rising) refused -200077 
+[ok] analog edge cfg (falling) refused -200077 
+[ok] analog window cfg (entering) refused -200077 
+[ok] analog window cfg (leaving) refused -200077 
+[ok] AO range create accepts anything (zero traffic) 
+[ok] AO write under +-10 range refused -200077 (lazy) 
+[ok] AO write under 0..10 range refused -200077 (lazy) 
+[ok] AO write under 0..5 accepted (wire code 0x07e8) 
+[ok] AO-only cfg_samp_clk_timing refused -200077 (OnDemand only) 
+FAILURES: 0
