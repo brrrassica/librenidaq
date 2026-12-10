@@ -226,8 +226,23 @@ wire facts).
   omariglol-side bug in the CLI, not the port: `daq read` called the
   raw read and then the volts read, issuing the whole template twice
   per invocation; fixed by splitting the volts conversion out as
-  `ai_volts_from_code`. Digital/counter ports and discovery/driver/
-  scripting bindings remain for later rounds.
+  `ai_volts_from_code`. The counter port and discovery/driver/scripting
+  bindings remain for later rounds.
+- **Round 12 — omariglol DAQ bridge, phase 1: digital I/O port ported to
+  Rust.** ✅ **done**: the Rust backend gained `dio_read_port`,
+  `dio_write_port` and `dio_set_dir` (omariglol's `daq/usb6009.rs`,
+  exposed as `riglol daq dio read|write|dir`), ported from librenidaq's
+  captured DIO primitives. The read command's response is the extended
+  10-byte ACK `01 00 00 00 00 02 00 03 <V8> 00` (value at byte 8; line
+  masking stays host-side), unlike the standard 6-byte ACK of write and
+  direction. Gate: a new DIO oracle mode (`tools/conformance.py --dio`)
+  drives direction `ff` → write `0f` → read → write `a5` → read →
+  direction `f0` through the shim (all lines output during reads, so
+  read-back is deterministic) vs the same sequence via `riglol daq dio`;
+  all 12 EP1 frames byte-identical (`round12-riglol.pcapng` vs
+  `round12-conformance.pcapng`), including the extended read ACK value
+  bytes. Counter port and discovery/driver/scripting bindings remain for
+  later rounds.
 
 ## Current live-verified status
 

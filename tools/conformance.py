@@ -19,6 +19,7 @@ OUT/ACK payloads byte-for-byte; this script's JSON is the label sheet.
 
 Usage: python3 tools/conformance.py [--json PATH]
        python3 tools/conformance.py --ai N [--json PATH]
+       python3 tools/conformance.py --dio [--json PATH]
 """
 import ctypes
 import json
@@ -35,6 +36,11 @@ SEQUENCE = [("ao0", 0.0), ("ao0", 1.25), ("ao0", 2.5), ("ao0", 3.75),
 # AI on-demand gate: the ao0 level the reads should land on, and how many.
 AI_SETPOINT = 2.5
 AI_READS_DEFAULT = 3
+
+# DIO gate: fixed port0 sequence. Every port line is kept an output while
+# reading, so the read-back value is the driven value (deterministic).
+DIO_SEQUENCE = [("set_dir", 0xFF), ("write", 0x0F), ("read", None),
+                ("write", 0xA5), ("read", None), ("set_dir", 0xF0)]
 
 SLOPE, OFFSET = 813.25, -9.25
 DAQMX_VAL_VOLTS = 13971
@@ -151,6 +157,85 @@ def run_ai(n_reads, json_paths):
     print(text)
     return 0 if all_ok else 1
 
+
+# DIO port primitives: captured forms (dio.pcapng frames 1616-1658).
+def dio_expected_frames(op, arg):
+    """The EP1 traffic shape of one DIO primitive (payloads, not headers)."""
+    if op == "set_dir":
+        out = bytes([0x01, 0x12, 0x02, 0x10, 0x00, 0x00, 0x00, 0x04,
+                     arg, 0x00, 0x00, 0x04, 0x00, 0x00])
+        return [{"ep": "0x01", "hex": frame_hex(out)},
+                {"ep": "0x81", "hex": frame_hex(ACK)}]
+    if op == "write":
+        out = bytes([0x01, 0x0f, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03,
+                     0x00, 0x00, 0x03, arg, 0x00, 0x00])
+        return [{"ep": "0x01", "hex": frame_hex(out)},
+                {"ep": "0x81", "hex": frame_hex(ACK)}]
+    # read: request is 10 B; the ACK is the extended 10-B form carrying the
+    # whole-port value at byte 8 (line masking is host-side).
+    out = bytes([0x01, 0x0e, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00])
+    ext = bytes([0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x03, arg, 0x00])
+    return [{"ep": "0x01", "hex": frame_hex(out)},
+            {"ep": "0x81", "hex": frame_hex(ext),
+             "note": "extended ACK; byte 8 = port value"}]
+
+
+def run_dio(json_paths):
+    """DIO mode: drive the fixed port0 sequence through the shim's DIO
+    primitives. Reads happen while all lines are outputs, so the value the
+    shim reads back is the value it drove."""
+    lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
+    lib.nidaq_usb6009_dio_set_dir.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+    lib.nidaq_usb6009_dio_write_port.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+    lib.nidaq_usb6009_dio_read_port.argtypes = [ctypes.c_void_p,
+                                               ctypes.POINTER(ctypes.c_uint8)]
+    dev = ctypes.c_void_p()
+    rc = lib.nidaq_usb6009_open(ctypes.byref(dev))
+    assert rc == 0, f"nidaq_usb6009_open -> {rc}"
+    actions = []
+    all_ok = True
+    driven = None
+    try:
+        for op, arg in DIO_SEQUENCE:
+            if op == "set_dir":
+                rc = lib.nidaq_usb6009_dio_set_dir(dev, arg)
+                ok = rc == 0
+                actions.append({"op": op, "mask": arg, "shim_rc": rc, "ok": ok,
+                                "frame_shape": dio_expected_frames(op, arg)})
+            elif op == "write":
+                rc = lib.nidaq_usb6009_dio_write_port(dev, arg)
+                driven = arg
+                ok = rc == 0
+                actions.append({"op": op, "value": arg, "shim_rc": rc, "ok": ok,
+                                "frame_shape": dio_expected_frames(op, arg)})
+            else:
+                value = ctypes.c_uint8()
+                rc = lib.nidaq_usb6009_dio_read_port(dev, ctypes.byref(value))
+                ok = rc == 0 and (driven is None or value.value == driven)
+                actions.append({"op": op, "value": value.value,
+                                "expected": driven, "shim_rc": rc, "ok": ok,
+                                "frame_shape": dio_expected_frames(op, value.value)})
+            all_ok = all_ok and ok
+            if not ok:
+                print(f"FAIL: dio {op} {arg} -> rc {rc}", file=sys.stderr)
+    finally:
+        lib.nidaq_usb6009_close(dev)
+
+    out = {
+        "source": "librenidaq tools/conformance.py (round-12 DIO oracle)",
+        "mode": "dio_port0",
+        "grammar": ("[u16 flags=1][u16 total][u16 total-4][payload] big-endian; "
+                    "read ACK is the extended form 01 00 00 00 00 02 00 03 <V8> 00"),
+        "actions": actions,
+    }
+    text = json.dumps(out, indent=2)
+    for path in json_paths:
+        with open(path, "w") as fh:
+            fh.write(text + "\n")
+    print(text)
+    return 0 if all_ok else 1
+
+
 def main():
     argv = sys.argv[1:]
     if "--ai" in argv:
@@ -160,6 +245,9 @@ def main():
         rest = [a for j, a in enumerate(argv)
                 if j not in (i, i + 1) and a != "--json"]
         return run_ai(n_reads, rest)
+    if "--dio" in argv:
+        rest = [a for a in argv if a not in ("--dio", "--json")]
+        return run_dio(rest)
     args = [a for a in argv if a != "--json"]
     lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
     lib.DAQmxCreateTask.argtypes = [ctypes.c_char_p,

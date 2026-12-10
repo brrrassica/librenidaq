@@ -1,0 +1,107 @@
+{
+  "source": "librenidaq tools/conformance.py (round-12 DIO oracle)",
+  "mode": "dio_port0",
+  "grammar": "[u16 flags=1][u16 total][u16 total-4][payload] big-endian; read ACK is the extended form 01 00 00 00 00 02 00 03 <V8> 00",
+  "actions": [
+    {
+      "op": "set_dir",
+      "mask": 255,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001001400100112021000000004ff0000040000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    },
+    {
+      "op": "write",
+      "value": 15,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "000100140010010f0210000000030000030f0000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    },
+    {
+      "op": "read",
+      "value": 15,
+      "expected": 15,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "00010010000c010e0210000000030000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "00010010000c01000000000200030f00",
+          "note": "extended ACK; byte 8 = port value"
+        }
+      ]
+    },
+    {
+      "op": "write",
+      "value": 165,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "000100140010010f021000000003000003a50000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    },
+    {
+      "op": "read",
+      "value": 165,
+      "expected": 165,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "00010010000c010e0210000000030000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "00010010000c0100000000020003a500",
+          "note": "extended ACK; byte 8 = port value"
+        }
+      ]
+    },
+    {
+      "op": "set_dir",
+      "mask": 240,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001001400100112021000000004f00000040000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    }
+  ]
+}
