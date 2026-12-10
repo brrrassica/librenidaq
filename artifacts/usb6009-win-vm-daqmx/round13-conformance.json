@@ -1,0 +1,97 @@
+{
+  "source": "librenidaq tools/conformance.py (round-13 counter oracle)",
+  "mode": "counter_ctr0",
+  "grammar": "[u16 flags=1][u16 total][u16 total-4][payload] big-endian; start = arm 01 0f 02 20 + go 01 09 02 20; each read is 01 0e 02 20 -> extended ACK with the 32-bit count little-endian at bytes 6..9; stop = 01 0c 02 20",
+  "note": "PFI0 is unwired: counts are not a gate, only the frames are",
+  "actions": [
+    {
+      "op": "ci_start",
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "00010010000c010f0220000000000000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        },
+        {
+          "ep": "0x01",
+          "hex": "0001000c0008010902200000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    },
+    {
+      "op": "ci_read",
+      "index": 0,
+      "count": 0,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001000c0008010e02200000"
+        },
+        {
+          "ep": "0x81",
+          "note": "extended ACK: 01 00 00 00 00 02 + 32-bit count (little-endian) at bytes 6..9 (runtime value)"
+        }
+      ]
+    },
+    {
+      "op": "ci_read",
+      "index": 1,
+      "count": 0,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001000c0008010e02200000"
+        },
+        {
+          "ep": "0x81",
+          "note": "extended ACK: 01 00 00 00 00 02 + 32-bit count (little-endian) at bytes 6..9 (runtime value)"
+        }
+      ]
+    },
+    {
+      "op": "ci_read",
+      "index": 2,
+      "count": 0,
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001000c0008010e02200000"
+        },
+        {
+          "ep": "0x81",
+          "note": "extended ACK: 01 00 00 00 00 02 + 32-bit count (little-endian) at bytes 6..9 (runtime value)"
+        }
+      ]
+    },
+    {
+      "op": "ci_stop",
+      "shim_rc": 0,
+      "ok": true,
+      "frame_shape": [
+        {
+          "ep": "0x01",
+          "hex": "0001000c0008010c02200000"
+        },
+        {
+          "ep": "0x81",
+          "hex": "0001000c0008010000000002"
+        }
+      ]
+    }
+  ]
+}

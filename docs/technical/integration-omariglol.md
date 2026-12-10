@@ -90,7 +90,8 @@ feature:
 | 3 | Discovery + driver + scripting bindings | device shows up in `omariglol discover` |
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
-**Status (2026-12-11): phase 1 shipped for AO, AI and DIO on demand.** The
+**Status (2026-12-11): phase 1 shipped for AO, AI, DIO and counter on demand.**
+The
 AO port landed in round 10; round 11 added the AI on-demand port
 (`ai_read_raw` / `ai_read_volts` / `ai_volts_from_code`, CLI
 `riglol daq read`), gated by `tools/conformance.py --ai N`: 95 EP1
@@ -101,14 +102,17 @@ exactly as captured. Round 12 added the digital port
 (`dio_read_port` / `dio_write_port` / `dio_set_dir`, CLI
 `riglol daq dio read|write|dir`), gated by `tools/conformance.py
 --dio`: 12 EP1 frames byte-identical, including the extended read ACK
-carrying the port value. The shipped form still differs from the original
+carrying the port value. Round 13 added the counter
+(`ci_start` / `ci_read_count` / `ci_stop`, CLI `riglol daq count`),
+gated by `tools/conformance.py --counter N`: 12 EP1 frames
+byte-identical, count ACKs included (PFI0 is unwired, so nonzero
+counts are not gated). The shipped form still differs from the original
 plan in one respect: rather than adding a
 `Transport::Daq` variant to the SCPI `Target`/`Session` machinery, the DAQ
 backend stands beside it (`crates/omariglol-core/src/daq/` + `riglol daq`
 CLI commands) — the USB-6009 is not an SCPI instrument, and forcing it
-through `Target { address: IpAddr }` would have been a lie. The counter
-port and the discovery/driver/scripting layers are the remaining
-phase-1/2 work.
+through `Target { address: IpAddr }` would have been a lie. The
+discovery/driver/scripting layers are the remaining phase-1/2 work.
 
 The byte-match gates keep the clean-room rule intact: nothing enters the
 Rust core that was not already proven by committed librenidaq captures.

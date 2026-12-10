@@ -20,6 +20,7 @@ OUT/ACK payloads byte-for-byte; this script's JSON is the label sheet.
 Usage: python3 tools/conformance.py [--json PATH]
        python3 tools/conformance.py --ai N [--json PATH]
        python3 tools/conformance.py --dio [--json PATH]
+       python3 tools/conformance.py --counter N [--json PATH]
 """
 import ctypes
 import json
@@ -41,6 +42,10 @@ AI_READS_DEFAULT = 3
 # reading, so the read-back value is the driven value (deterministic).
 DIO_SEQUENCE = [("set_dir", 0xFF), ("write", 0x0F), ("read", None),
                 ("write", 0xA5), ("read", None), ("set_dir", 0xF0)]
+
+# Counter gate: scalar ctr0 reads taken between start and stop. PFI0 is
+# unwired, so the counts themselves are not a gate - only the frames are.
+CI_READS_DEFAULT = 3
 
 SLOPE, OFFSET = 813.25, -9.25
 DAQMX_VAL_VOLTS = 13971
@@ -236,6 +241,76 @@ def run_dio(json_paths):
     return 0 if all_ok else 1
 
 
+# Counter input primitives: captured forms (ci.pcapng frames 343-435).
+def ci_expected_frames(op):
+    """The EP1 traffic shape of one counter primitive."""
+    if op == "start":
+        arm = bytes([0x01, 0x0f, 0x02, 0x20, 0, 0, 0, 0, 0, 0])
+        go = bytes([0x01, 0x09, 0x02, 0x20, 0, 0])
+        return [{"ep": "0x01", "hex": frame_hex(arm)},
+                {"ep": "0x81", "hex": frame_hex(ACK)},
+                {"ep": "0x01", "hex": frame_hex(go)},
+                {"ep": "0x81", "hex": frame_hex(ACK)}]
+    if op == "read":
+        req = bytes([0x01, 0x0e, 0x02, 0x20, 0, 0])
+        return [{"ep": "0x01", "hex": frame_hex(req)},
+                {"ep": "0x81",
+                 "note": "extended ACK: 01 00 00 00 00 02 + 32-bit count "
+                         "(little-endian) at bytes 6..9 (runtime value)"}]
+    stop = bytes([0x01, 0x0c, 0x02, 0x20, 0, 0])
+    return [{"ep": "0x01", "hex": frame_hex(stop)},
+            {"ep": "0x81", "hex": frame_hex(ACK)}]
+
+
+def run_counter(n_reads, json_paths):
+    """Counter mode: start ctr0, take n_reads scalar counts, stop."""
+    lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
+    lib.nidaq_usb6009_ci_start.argtypes = [ctypes.c_void_p]
+    lib.nidaq_usb6009_ci_read_count.argtypes = [ctypes.c_void_p,
+                                               ctypes.POINTER(ctypes.c_uint32)]
+    lib.nidaq_usb6009_ci_stop.argtypes = [ctypes.c_void_p]
+    dev = ctypes.c_void_p()
+    rc = lib.nidaq_usb6009_open(ctypes.byref(dev))
+    assert rc == 0, f"nidaq_usb6009_open -> {rc}"
+    actions = []
+    all_ok = True
+    try:
+        rc = lib.nidaq_usb6009_ci_start(dev)
+        actions.append({"op": "ci_start", "shim_rc": rc, "ok": rc == 0,
+                        "frame_shape": ci_expected_frames("start")})
+        all_ok = all_ok and rc == 0
+        for i in range(n_reads):
+            count = ctypes.c_uint32()
+            rc = lib.nidaq_usb6009_ci_read_count(dev, ctypes.byref(count))
+            actions.append({"op": "ci_read", "index": i, "count": count.value,
+                            "shim_rc": rc, "ok": rc == 0,
+                            "frame_shape": ci_expected_frames("read")})
+            all_ok = all_ok and rc == 0
+        rc = lib.nidaq_usb6009_ci_stop(dev)
+        actions.append({"op": "ci_stop", "shim_rc": rc, "ok": rc == 0,
+                        "frame_shape": ci_expected_frames("stop")})
+        all_ok = all_ok and rc == 0
+    finally:
+        lib.nidaq_usb6009_close(dev)
+
+    out = {
+        "source": "librenidaq tools/conformance.py (round-13 counter oracle)",
+        "mode": "counter_ctr0",
+        "grammar": ("[u16 flags=1][u16 total][u16 total-4][payload] big-endian; "
+                    "start = arm 01 0f 02 20 + go 01 09 02 20; each read is "
+                    "01 0e 02 20 -> extended ACK with the 32-bit count "
+                    "little-endian at bytes 6..9; stop = 01 0c 02 20"),
+        "note": "PFI0 is unwired: counts are not a gate, only the frames are",
+        "actions": actions,
+    }
+    text = json.dumps(out, indent=2)
+    for path in json_paths:
+        with open(path, "w") as fh:
+            fh.write(text + "\n")
+    print(text)
+    return 0 if all_ok else 1
+
+
 def main():
     argv = sys.argv[1:]
     if "--ai" in argv:
@@ -248,6 +323,13 @@ def main():
     if "--dio" in argv:
         rest = [a for a in argv if a not in ("--dio", "--json")]
         return run_dio(rest)
+    if "--counter" in argv:
+        i = argv.index("--counter")
+        n_reads = int(argv[i + 1]) if i + 1 < len(argv) and argv[i + 1].isdigit() \
+            else CI_READS_DEFAULT
+        rest = [a for j, a in enumerate(argv)
+                if j not in (i, i + 1) and a != "--json"]
+        return run_counter(n_reads, rest)
     args = [a for a in argv if a != "--json"]
     lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
     lib.DAQmxCreateTask.argtypes = [ctypes.c_char_p,

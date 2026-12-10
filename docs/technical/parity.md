@@ -241,8 +241,21 @@ wire facts).
   read-back is deterministic) vs the same sequence via `riglol daq dio`;
   all 12 EP1 frames byte-identical (`round12-riglol.pcapng` vs
   `round12-conformance.pcapng`), including the extended read ACK value
-  bytes. Counter port and discovery/driver/scripting bindings remain for
-  later rounds.
+  bytes. Discovery/driver/scripting bindings remain for later rounds.
+- **Round 13 — omariglol DAQ bridge, phase 1: counter input ported to
+  Rust.** ✅ **done**: the Rust backend gained `ci_start`, `ci_read_count`
+  and `ci_stop` (omariglol's `daq/usb6009.rs`, exposed as `riglol daq
+  count --reads N`), ported from librenidaq's round-8 counter captures.
+  Start is the arm + go pair; each scalar read's extended ACK carries the
+  32-bit count little-endian at bytes 6..9; stop is a single command.
+  Gate: a new counter oracle mode (`tools/conformance.py --counter N`)
+  starts ctr0, takes N reads and stops through the shim vs the same
+  sequence via `riglol daq count`; all 12 EP1 frames byte-identical
+  (`round13-riglol.pcapng` vs `round13-conformance.pcapng`), the count
+  ACKs included. PFI0 is unwired, so nonzero counts are not gated (the
+  counts read 0 on both sides); the wiring-dependent count path stays in
+  the backlog. Discovery/driver/scripting bindings remain for later
+  rounds.
 
 ## Current live-verified status
 
