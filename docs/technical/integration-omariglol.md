@@ -90,5 +90,16 @@ feature:
 | 3 | Discovery + driver + scripting bindings | device shows up in `omariglol discover` |
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
+**Status (2026-12-11): phase 1 shipped for AO on-demand** — the byte-match
+gate passed (`round10-riglol.pcapng` vs `round10-conformance.pcapng` in
+librenidaq's artifacts: 6 OUT frames + 6 ACKs identical). Shipped form
+differs from the original plan in one respect: rather than adding a
+`Transport::Daq` variant to the SCPI `Target`/`Session` machinery, the DAQ
+backend stands beside it (`crates/omariglol-core/src/daq/` + `riglol daq`
+CLI commands) — the USB-6009 is not an SCPI instrument, and forcing it
+through `Target { address: IpAddr }` would have been a lie. The AI,
+digital, and counter ports and the discovery/driver/scripting layers are
+the remaining phase-1/2 work.
+
 The byte-match gates keep the clean-room rule intact: nothing enters the
 Rust core that was not already proven by committed librenidaq captures.

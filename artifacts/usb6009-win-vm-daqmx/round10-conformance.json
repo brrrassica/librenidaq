@@ -1,0 +1,73 @@
+{
+  "source": "librenidaq tools/conformance.py (round-10 oracle)",
+  "grammar": "[u16 flags=1][u16 total][u16 total-4][payload] big-endian",
+  "model": "code = 813.25*V - 9.25, round half away from zero",
+  "actions": [
+    {
+      "op": "ao_write",
+      "channel": "ao0",
+      "volts": 0.0,
+      "dac_code": "0xfff7",
+      "dac_code_int": 65527,
+      "frame": "00010010000c010e02210000fff70000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    },
+    {
+      "op": "ao_write",
+      "channel": "ao0",
+      "volts": 1.25,
+      "dac_code": "0x03ef",
+      "dac_code_int": 1007,
+      "frame": "00010010000c010e0221000003ef0000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    },
+    {
+      "op": "ao_write",
+      "channel": "ao0",
+      "volts": 2.5,
+      "dac_code": "0x07e8",
+      "dac_code_int": 2024,
+      "frame": "00010010000c010e0221000007e80000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    },
+    {
+      "op": "ao_write",
+      "channel": "ao0",
+      "volts": 3.75,
+      "dac_code": "0x0be0",
+      "dac_code_int": 3040,
+      "frame": "00010010000c010e022100000be00000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    },
+    {
+      "op": "ao_write",
+      "channel": "ao0",
+      "volts": 5.0,
+      "dac_code": "0x0fd9",
+      "dac_code_int": 4057,
+      "frame": "00010010000c010e022100000fd90000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    },
+    {
+      "op": "ao_write",
+      "channel": "ao1",
+      "volts": 4.0,
+      "dac_code": "0x0cac",
+      "dac_code_int": 3244,
+      "frame": "00010010000c010e022100010cac0000",
+      "shim_rc": 0,
+      "written": 1,
+      "ok": true
+    }
+  ]
+}

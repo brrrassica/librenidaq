@@ -193,6 +193,24 @@ wire facts).
   (usbmon of the live run: 32-frame AI flow byte-identical to
   airange.pcapng, AO write byte-identical to aowrite.pcapng, error
   checks leave zero traffic).
+- **Round 10 — omariglol DAQ bridge, phase 1: AO on-demand in Rust.** ✅
+  **done**: the first slice of the [omariglol integration]
+  (integration-omariglol.md) shipped. omariglol-core gained a
+  feature-gated `daq` module whose `usb6009.rs` is a Rust port of
+  librenidaq's AO on-demand path (open + 300 ms settle, the
+  `[u16 flags][u16 total][u16 len][payload]` frame codec, the
+  `01 0e 02 21 …` AO write template, the 813.25·V − 9.25 code model,
+  lazy [0, 5] envelope, NI-compatible error codes), exposed through the
+  new `riglol daq list` / `riglol daq set` CLI commands.
+  Gate: `tools/conformance.py` (new round-10 oracle) drives a fixed
+  six-write sequence through the C shim while the Rust backend drives
+  the same sequence via `riglol daq set`, both under usbmon —
+  `round10-riglol.pcapng` vs `round10-conformance.pcapng`: all 6 OUT
+  frames and 6 ACKs **byte-identical**. The mismatch caught during the
+  gate was in the oracle itself (a single-channel task routes an ao1
+  write to channel 0; one task per physical channel is the unambiguous
+  form). AI/digital/counter ports and discovery/driver/scripting bindings
+  remain for later rounds.
 
 ## Current live-verified status
 
