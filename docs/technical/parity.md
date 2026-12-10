@@ -211,6 +211,23 @@ wire facts).
   write to channel 0; one task per physical channel is the unambiguous
   form). AI/digital/counter ports and discovery/driver/scripting bindings
   remain for later rounds.
+- **Round 11 — omariglol DAQ bridge, phase 1: AI on-demand ported to
+  Rust.** ✅ **done**: the Rust backend gained the captured 16-command
+  on-demand AI template (`ai_read_raw` / `ai_read_volts` /
+  `ai_volts_from_code` in omariglol's `daq/usb6009.rs`, exposed as
+  `riglol daq read`), including the ARM-frame subtlety: `00 14 02 03`
+  gets no EP1 ACK — its response is the 2-byte ADC result itself on
+  EP2 IN. Gate: `tools/conformance.py --ai 3` (new AI oracle mode:
+  hold the loopback setpoint through the shim's AO path, take N
+  on-demand readings through the shim's AI path) vs `riglol daq set
+  ao0 2.5` + three `riglol daq read` — all 95 EP1 frames byte-identical
+  (`round11-riglol.pcapng` vs `round11-conformance.pcapng`), EP2 codes
+  within 28 counts (~18 mV loopback noise). The gate caught a real
+  omariglol-side bug in the CLI, not the port: `daq read` called the
+  raw read and then the volts read, issuing the whole template twice
+  per invocation; fixed by splitting the volts conversion out as
+  `ai_volts_from_code`. Digital/counter ports and discovery/driver/
+  scripting bindings remain for later rounds.
 
 ## Current live-verified status
 

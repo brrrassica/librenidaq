@@ -18,6 +18,7 @@ The live byte-match run captures both sides under usbmon and diffs the
 OUT/ACK payloads byte-for-byte; this script's JSON is the label sheet.
 
 Usage: python3 tools/conformance.py [--json PATH]
+       python3 tools/conformance.py --ai N [--json PATH]
 """
 import ctypes
 import json
@@ -30,6 +31,10 @@ os.environ.setdefault("LIBRENIDAQ_USB", "1")
 # Fixed sequence (ao0 loopback wiring: ao0->ai0 jumper stays in place).
 SEQUENCE = [("ao0", 0.0), ("ao0", 1.25), ("ao0", 2.5), ("ao0", 3.75),
             ("ao0", 5.0), ("ao1", 4.0)]
+
+# AI on-demand gate: the ao0 level the reads should land on, and how many.
+AI_SETPOINT = 2.5
+AI_READS_DEFAULT = 3
 
 SLOPE, OFFSET = 813.25, -9.25
 DAQMX_VAL_VOLTS = 13971
@@ -50,8 +55,112 @@ def ao_payload(chan, code):
     return bytes([0x01, 0x0e, 0x02, 0x21, 0x00, chan,
                   (code >> 8) & 0xFF, code & 0xFF, 0x00, 0x00])
 
+
+# AI on-demand template, verbatim from src/usb6009.c
+# (nidaq_usb6009_ai_on_demand_raw; captured in ai.pcapng). 16 OUT frames per
+# read: 5 config + 6 mid + ARM + 4 post. The ARM frame gets no EP1 ACK —
+# its response is the 2-byte ADC result on EP2 IN.
+AI_PRE = [
+    bytes([0x01, 0x0f, 0x02, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00]),
+    bytes([0x01, 0x0e, 0x02, 0x02, 0x00, 0x00, 0x00, 0x03, 0x02, 0x00]),
+    bytes([0x01, 0x10, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x27, 0x10,
+           0xff, 0xff, 0xd8, 0xf0, 0xfd, 0xfd, 0x00, 0x04, 0x00, 0x00,
+           0x00, 0x00]),
+    bytes([0x01, 0x0e, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x0f, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]),
+]
+AI_MID = [
+    bytes([0x01, 0x13, 0x02, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x15, 0x02, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x18, 0x02, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x0f, 0x02, 0x03, 0x00, 0x00]),
+    bytes([0x01, 0x09, 0x02, 0x03, 0x00, 0x00]),
+    bytes([0x01, 0x09, 0x02, 0x00, 0x00, 0x00]),
+]
+AI_ARM = bytes([0x00, 0x14, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
+AI_POST = [
+    bytes([0x01, 0x0b, 0x02, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x0c, 0x02, 0x00, 0x00, 0x00]),
+    bytes([0x01, 0x0c, 0x02, 0x03, 0x00, 0x00]),
+    bytes([0x01, 0x0d, 0x02, 0x00, 0x00, 0x00]),
+]
+
+ACK = bytes([0x01, 0x00, 0x00, 0x00, 0x00, 0x02])
+
+
+def ai_expected_frames():
+    """The ordered EP1/EP2 traffic shape of one on-demand AI read."""
+    frames = []
+    for payload in AI_PRE + AI_MID:
+        frames.append({"ep": "0x01", "hex": frame_hex(payload)})
+        frames.append({"ep": "0x81", "hex": frame_hex(ACK)})
+    frames.append({"ep": "0x01", "hex": frame_hex(AI_ARM)})
+    frames.append({"ep": "0x82", "result": "2-byte ADC code (run-specific)"})
+    for payload in AI_POST:
+        frames.append({"ep": "0x01", "hex": frame_hex(payload)})
+        frames.append({"ep": "0x81", "hex": frame_hex(ACK)})
+    return frames
+
+
+def run_ai(n_reads, json_paths):
+    """AI mode: set ao0 to the loopback setpoint through this same shim,
+    then take n_reads on-demand readings through the shim's AI path."""
+    lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
+    dev = ctypes.c_void_p()
+    rc = lib.nidaq_usb6009_open(ctypes.byref(dev))
+    assert rc == 0, f"nidaq_usb6009_open -> {rc}"
+    try:
+        # Hold the loopback at the setpoint (shim's own AO path).
+        code_out = ctypes.c_uint16()
+        rc = lib.nidaq_usb6009_ao_write(dev, 0, ctypes.c_double(AI_SETPOINT),
+                                        ctypes.byref(code_out))
+        assert rc == 0, f"ao_write -> {rc}"
+
+        lib.nidaq_usb6009_ai_on_demand_volts.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
+        actions = []
+        all_ok = True
+        for i in range(n_reads):
+            volts = ctypes.c_double()
+            rc = lib.nidaq_usb6009_ai_on_demand_volts(dev, ctypes.byref(volts))
+            ok = rc == 0
+            all_ok = all_ok and ok
+            actions.append({
+                "op": "ai_read", "index": i, "volts": round(volts.value, 4),
+                "shim_rc": rc, "ok": ok,
+                "frame_shape": ai_expected_frames(),
+            })
+            if not ok:
+                print(f"FAIL: ai read {i} -> rc {rc}", file=sys.stderr)
+    finally:
+        lib.nidaq_usb6009_close(dev)
+
+    out = {
+        "source": "librenidaq tools/conformance.py (round-11 AI oracle)",
+        "mode": "ai_on_demand",
+        "setpoint": AI_SETPOINT,
+        "grammar": ("[u16 flags=1][u16 total][u16 total-4][payload] big-endian; "
+                    "16 OUT frames per read (5 cfg + 6 mid + ARM + 4 post), "
+                    "ARM unACKed, result = 2 raw bytes on EP2 IN"),
+        "actions": actions,
+    }
+    text = json.dumps(out, indent=2)
+    for path in json_paths:
+        with open(path, "w") as fh:
+            fh.write(text + "\n")
+    print(text)
+    return 0 if all_ok else 1
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--json"]
+    argv = sys.argv[1:]
+    if "--ai" in argv:
+        i = argv.index("--ai")
+        n_reads = int(argv[i + 1]) if i + 1 < len(argv) and argv[i + 1].isdigit() \
+            else AI_READS_DEFAULT
+        rest = [a for j, a in enumerate(argv)
+                if j not in (i, i + 1) and a != "--json"]
+        return run_ai(n_reads, rest)
+    args = [a for a in argv if a != "--json"]
     lib = ctypes.CDLL(os.path.join(REPO, "build", "libnidaqmx.so"))
     lib.DAQmxCreateTask.argtypes = [ctypes.c_char_p,
                                     ctypes.POINTER(ctypes.c_void_p)]
