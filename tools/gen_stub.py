@@ -831,7 +831,7 @@ SPECIAL = {
         if (ts != NULL && ts->timing_set
             && (ts->sample_mode == 10178 || ts->sample_mode == 10123)) {
             /* Hardware-timed AO waveform: the wire sequence was never
-             * captured (docs/parity.md round 9) -- honest refusal rather
+             * captured (docs/technical/parity.md round 9) -- honest refusal rather
              * than a silently wrong software-timed write. */
             return -5006;
         }
@@ -1761,7 +1761,7 @@ def main() -> None:
 static char last_created_chan[256] = "Dev1/ao0";
 static int32_t last_created_chan_type = 10102;  /* ChannelType.ANALOG_OUTPUT */
 
-/* ---- Task state machine (docs/parity.md round 1) -------------------------
+/* ---- Task state machine (docs/technical/parity.md round 1) -------------------------
  * Real per-task state: channels, sample-clock timing, started flag. Task
  * handles are unique ('LRNI' base + slot index) instead of one sentinel. */
 #define LR_MAX_TASKS 8
@@ -1908,7 +1908,7 @@ static void task_add_chan(const char *physical,
     }}
 }}
 
-/* Empirical ai0 loopback fit (docs/phase2-transport.md). LIBRENIDAQ_AI_RAW=1
+/* Empirical ai0 loopback fit (docs/technical/wire-protocol.md). LIBRENIDAQ_AI_RAW=1
  * returns raw codes; LIBRENIDAQ_AI_SCALE overrides the slope. */
 static double lr_ai_code_to_volts(int16_t code)
 {{

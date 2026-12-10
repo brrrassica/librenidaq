@@ -4,3 +4,5 @@ artifacts/*.pcap
 artifacts/*.pcapng
 __pycache__/
 *.pyc
+site/
+.venv/

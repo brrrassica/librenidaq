@@ -1,67 +1,86 @@
 # librenidaq
 
-Clean-room, open-source reimplementation of the NI-DAQmx C ABI.
+**Clean-room, open-source reimplementation of the NI-DAQmx C API for the NI
+USB-6009.** No NI software required — your DAQmx code runs through a
+libusb-based stack whose device grammar was learned purely from observed
+USB traffic and is byte-identical to NI's for everything implemented.
 
-The name is layered on purpose: **libre** + **lib** + **re** (reverse engineering), and also
-"lib re-NIDAQ". It is a drop-in target for programs that currently load `libnidaqmx.so`.
+```
+C programs  ·  nidaqmx-python  ·  omariglol (planned)
+        │  the NI-DAQmx C ABI (268 symbols)
+        ▼
+libnidaqmx.so ── libusb-1.0 ──► NI USB-6009
+```
 
-## Status
+## What it can do today
 
-Phase 0 is working:
-
-- 268 C symbols extracted from the MIT-licensed `nidaqmx-python` wrapper.
-- Generated logging shim that builds as `build/libnidaqmx.so`.
-- Python harness that drives real `nidaqmx-python` calls through the shim and records the
-  exact DAQmx call order to `artifacts/abi-trace.log`.
-- AO and AI sequences complete successfully against the shim.
-
-Phase 1 (wire evidence) is complete: full NI-DAQmx-driven USB captures of the USB-6009 in
-`artifacts/usb6009-win-vm-daqmx/` — AO write frames with DAC codes, AI on-demand and timed
-acquisitions, EEPROM/cal-table readback at device open, no firmware download.
-
-Phase 2 (real transport) is working against real hardware with **zero NI code**:
-
-- `src/usb6009.c` implements the verified bulk frame grammar
-  (`[u16 flags][u16 total][u16 total-4][payload]`), AO on-demand writes (exact NI-matching
-  DAC codes: 0 V→`fff7`, 2.5 V→`07e8`), AI on-demand reads (raw ADC codes on EP2), and
-  timed AI acquisitions (u32 divisor = 24 MHz/rate, 2-channel template, 1 kS/s verified live).
-- Set `LIBRENIDAQ_USB=1` to route `DAQmxWriteAnalogF64`/`DAQmxReadAnalogF64` through the
-  real transport; without it the shim stays in canned-success mode.
-- Verified live: `nidaqmx-python` → `libnidaqmx.so` → libusb → USB-6009, AO writes ACKed
-  and AI samples returned (`artifacts/usb6009-win-vm-daqmx/live-*.txt`).
-- AI volts conversion loopback-verified: ao0→ai0 jumper sweep, linear fit
-  (max deviation 6.4 mV on ai0); `DAQmxReadAnalogF64` returns volts by default
-  (`artifacts/usb6009-win-vm-daqmx/loopback-sweep.txt`, `loopback-abi.txt`).
-
-Known honest limitations: the AI volts fit is verified on ai0/on-demand only; only the
-captured 2-channel timed template is implemented; AO volts→code model is an empirical fit
-(±20 codes channel-dependent).
+- **Analog output** (ao0/ao1, on-demand) with NI-matching DAC codes.
+- **Analog input** (ai0 on-demand; 1–2-channel finite timed) returning
+  volts, loopback-verified.
+- **Digital I/O** on `port0` (12 lines), digital start trigger on PFI0.
+- **Counter** `ctr0` edge counting on PFI0.
+- NI-compatible validation surfaces (ranges, trigger sources, refusals)
+  with zero bus traffic, and the full 268-symbol ABI exported (the rest
+  served canned or honestly refused).
 
 ## Quick start
 
 ```sh
-make build
-make test
-cat artifacts/abi-trace.log
+git clone https://github.com/brrrassica/librenidaq && cd librenidaq
+make                                        # builds build/libnidaqmx.so
+LIBRENIDAQ_USB=1 LD_LIBRARY_PATH=build ./your-daqmx-program
 ```
 
-The shim is injected by monkeypatching `ctypes.util.find_library` in
-`harness/dump_abi.py`; nothing is installed system-wide.
+Python: `pip install nidaqmx`, then point it at `build/libnidaqmx.so`
+with a two-line `ctypes.util.find_library` override — see
+[Using with Python](docs/guide/python.md).
 
-Useful environment variables:
+## Documentation
 
-- `LIBRENIDAQ_LOG` — trace path (default `/tmp/librenidaq.log`).
-- `LIBRENIDAQ_LIB` — shim path used by the harness.
-- `LIBRENIDAQ_RC` — default return code for unimplemented calls.
+The full user guide lives in the [documentation site](https://brrrassica.github.io/librenidaq/)
+(built from [`docs/`](docs/) via mkDocs):
+
+| | |
+|---|---|
+| [Getting started](docs/guide/getting-started.md) | build, first program, `LIBRENIDAQ_USB` |
+| [Using with Python](docs/guide/python.md) | `nidaqmx-python` setup, environment variables |
+| [Using from C](docs/guide/c.md) | linking, SONAME notes, raw transport |
+| [Device guide (USB-6009)](docs/guide/hardware.md) | capabilities, quirks, wiring |
+| [Supported API surface](docs/guide/api-support.md) | real / state / canned tiers |
+| [Troubleshooting](docs/guide/troubleshooting.md) | permissions, busy device, error codes |
+
+Technical reference: [wire protocol](docs/technical/wire-protocol.md),
+[parity tracker](docs/technical/parity.md) (round-by-round status with
+wire evidence), [capture evidence](docs/technical/captures.md),
+[reverse-engineering approach](docs/technical/approach.md),
+[C8051F320 firmware programming](docs/technical/programming.md), and the
+[omariglol integration plan](docs/technical/integration-omariglol.md).
 
 ## Design rules
 
-1. Target the **C ABI**, not any vendor Python layer. `nidaqmx-python` is only the oracle.
-2. Stay clean-room: public headers, public docs, and observed USB traffic only.
-3. Preserve NI flash contents before any firmware work. Dump first, erase last.
+1. Target the **C ABI**, not any vendor Python layer. `nidaqmx-python` is
+   only the oracle.
+2. Stay clean-room: public headers, public docs, and observed USB traffic
+   only — no disassembly of NI binaries.
+3. Preserve NI flash contents before any firmware work. Dump first, erase
+   last.
 4. Keep the main QAM HIL lab independent of this project.
 
-See [docs/approach.md](docs/approach.md) for the reverse-engineering roadmap and
-[docs/programming.md](docs/programming.md) for C8051F320 programmer options.
-Feature parity with NI-DAQmx (scoped to the USB-6009) and the remaining-round
-plan: [docs/parity.md](docs/parity.md).
+## License
+
+MIT — see [LICENSE](LICENSE). No NI code, headers, or firmware involved in
+the implementation.
+
+## Building and developing
+
+```sh
+make              # build build/libnidaqmx.so (generates the shim first)
+make test         # ABI harness against the shim (hermetic, no device)
+make usb-probe    # standalone raw-transport demo (needs the device)
+```
+
+Source layout: `tools/gen_stub.py` generates the 268-symbol shim
+(`src/librenidaq_stub.c` — never hand-edit); `src/usb6009.c` is the real
+transport; `harness/round*.py` are live ABI harnesses, one per parity
+round; `artifacts/usb6009-win-vm-daqmx/` holds all capture evidence
+([index](artifacts/usb6009-win-vm-daqmx/README.md)).

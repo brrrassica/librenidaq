@@ -1,0 +1,48 @@
+site_name: librenidaq
+site_description: Clean-room, open-source reimplementation of the NI-DAQmx C API for the NI USB-6009
+repo_url: https://github.com/brrrassica/librenidaq
+repo_name: brrrassica/librenidaq
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/toggle-switch
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/toggle-switch-off-outline
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  icon:
+    repo: fontawesome/brands/github
+
+nav:
+  - Home: index.md
+  - User guide:
+      - Getting started: guide/getting-started.md
+      - Using with Python: guide/python.md
+      - Using from C: guide/c.md
+      - Device guide (USB-6009): guide/hardware.md
+      - Supported API surface: guide/api-support.md
+      - Troubleshooting: guide/troubleshooting.md
+  - Technical reference:
+      - Wire protocol: technical/wire-protocol.md
+      - Capture evidence: technical/captures.md
+      - Parity tracker: technical/parity.md
+      - Reverse-engineering approach: technical/approach.md
+      - Phase 1 notes (USB-6009): technical/phase1-usb6009.md
+      - Firmware programming (C8051F320): technical/programming.md
+      - omariglol integration plan: technical/integration-omariglol.md
+
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
