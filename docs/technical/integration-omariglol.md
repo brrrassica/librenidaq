@@ -91,8 +91,7 @@ feature:
 | 4 | GUI/plugin surfaces, packaging/doctor | — |
 
 **Status (2026-12-11): phase 1 shipped for AO, AI, DIO and counter on demand.**
-The
-AO port landed in round 10; round 11 added the AI on-demand port
+The AO port landed in round 10; round 11 added the AI on-demand port
 (`ai_read_raw` / `ai_read_volts` / `ai_volts_from_code`, CLI
 `riglol daq read`), gated by `tools/conformance.py --ai N`: 95 EP1
 frames byte-identical across the two backends, EP2 ADC codes within
