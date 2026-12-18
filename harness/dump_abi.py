@@ -78,4 +78,59 @@ def ai_sequence():
 
 probe("AI read sequence", ai_sequence)
 
+
+def taskcontrol_start_stop():
+    """Issue #29: task.control() must mirror StartTask/StopTask side effects.
+
+    Offline this is observable through the shared validation surface: a
+    start via TaskControl honours the trigger-source rule (-89120 for any
+    terminal except /Dev1/PFI0, exactly like task.start()), and
+    stop/abort/verify/commit/reserve/unreserve behave like their dedicated
+    entry points. The USB wire side effects (CI stop frames, armed
+    teardown) are covered by the hardware rounds; here the delegation
+    itself is what gets exercised end to end through nidaqmx.
+    """
+    from nidaqmx.constants import TaskMode
+    from nidaqmx.errors import DaqError
+    codes: list[str] = []
+    with Task("librenidaq-taskcontrol") as task:
+        task.ai_channels.add_ai_voltage_chan("Dev1/ai0", min_val=-5.0, max_val=5.0)
+        task.timing.cfg_samp_clk_timing(1000.0, samps_per_chan=8)
+        # Start via TaskControl, then stop and abort via TaskControl: all
+        # three must succeed like task.start()/task.stop() would.
+        task.control(TaskMode.TASK_START)
+        codes.append("start-ok")
+        task.control(TaskMode.TASK_STOP)
+        codes.append("stop-ok")
+        task.control(TaskMode.TASK_ABORT)
+        codes.append("abort-ok")
+        # The routing rule is shared with task.start(): a task with a
+        # non-PFI0 source fails -89120 with no traffic, and
+        # TaskControl(TASK_START) must match exactly. Fresh task per case:
+        # the shim validates at start time and the shim does not implement
+        # resetting an existing task's trigger type.
+        for label, starter in (
+            ("starttask", lambda t: t.start()),
+            ("taskcontrol", lambda t: t.control(TaskMode.TASK_START)),
+        ):
+            with Task("librenidaq-taskcontrol-trig") as trig_task:
+                trig_task.ai_channels.add_ai_voltage_chan(
+                    "Dev1/ai0", min_val=-5.0, max_val=5.0)
+                trig_task.timing.cfg_samp_clk_timing(1000.0, samps_per_chan=8)
+                trig_task.triggers.start_trigger.cfg_dig_edge_start_trig(
+                    "/Dev1/PFI7")
+                try:
+                    starter(trig_task)
+                    codes.append(f"{label}=unexpected-success")
+                except DaqError as exc:
+                    codes.append(f"{label}={exc.error_code}")
+        if "starttask=-89120" not in codes or "taskcontrol=-89120" not in codes:
+            raise AssertionError(
+                "TaskControl(TASK_START) must reject the same trigger "
+                f"terminals as DAQmxStartTask (-89120), got {codes}")
+    return ",".join(codes)
+
+
+probe("TaskControl start/stop mirrors Start/Stop", taskcontrol_start_stop)
+
 print(f"trace written to {LOG}")

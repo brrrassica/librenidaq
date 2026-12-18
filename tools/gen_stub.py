@@ -1154,17 +1154,18 @@ SPECIAL = {
     }
     switch (action) {
     case 0:  /* TaskMode.TASK_START */
-        ts->started = 1;
-        return 0;
+        /* Issue #29: the nidaqmx task.control()/abort paths must mirror
+         * DAQmxStartTask exactly -- trigger validation, armed-AI
+         * configuration/arm, DO/DI preambles, CI start -- not just flip
+         * ts->started, or host and device state diverge. */
+        return task_start(ts);
     case 1:  /* TaskMode.TASK_STOP */
     case 6:  /* TaskMode.TASK_ABORT */
-        ts->started = 0;
-        if (usb_mode()) {
-            nidaq_usb6009 *dev = usb_open();
-            if (dev != NULL && nidaq_usb6009_cont_active(dev)) {
-                nidaq_usb6009_ai_cont_stop(dev);
-            }
-        }
+        /* Issue #29: mirror DAQmxStopTask -- ts->ci_started resets and the
+         * CI stop frame goes out through this path too, the armed
+         * postamble runs for a triggered task, and the continuous-AI stop
+         * is the shared one (not the old cont-only special case). */
+        task_stop(ts);
         return 0;
     case 2:  /* TASK_VERIFY */
     case 3:  /* TASK_COMMIT */
