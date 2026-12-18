@@ -59,6 +59,13 @@ int nidaq_usb6009_open(nidaq_usb6009 **out)
 
     rc = libusb_claim_interface(dev->handle, NIDAQ_USB6009_IFACE);
     if (rc != 0) {
+        if (dev->detached) {
+            /* Claim failed after a successful detach: restore the kernel
+             * driver so the device stays usable for its original owner
+             * (mirrors the nidaq_usb6009_close teardown). */
+            libusb_attach_kernel_driver(dev->handle, NIDAQ_USB6009_IFACE);
+            dev->detached = 0;
+        }
         /* Hard-fail: issuing bulk traffic against an interface claimed by
          * another host (e.g. VMware passthrough) races the other driver on
          * the wire and can leave the device wedged (observed 2026-12-07:
@@ -414,12 +421,27 @@ int nidaq_usb6009_ai_on_demand_volts(nidaq_usb6009 *dev, double *volts)
     return 0;
 }
 
-/* EP2 completion callback: flags the poll loop that the burst has landed. */
+/* Map a terminal (non-COMPLETED) transfer status to a transport error so
+ * wait loops report the real failure instead of a generic stream timeout. */
+static int ep2_status_error(enum libusb_transfer_status status)
+{
+    switch (status) {
+    case LIBUSB_TRANSFER_NO_DEVICE: return LIBUSB_ERROR_NO_DEVICE;
+    case LIBUSB_TRANSFER_TIMED_OUT: return LIBUSB_ERROR_TIMEOUT;
+    case LIBUSB_TRANSFER_STALL:     return LIBUSB_ERROR_PIPE;
+    case LIBUSB_TRANSFER_OVERFLOW:  return LIBUSB_ERROR_OVERFLOW;
+    default:                        return LIBUSB_ERROR_IO;
+    }
+}
+
+/* EP2 completion callback: flags the poll loop that the burst has landed.
+ * Every terminal status (COMPLETED, ERROR, TIMED_OUT, STALL, NO_DEVICE,
+ * OVERFLOW, CANCELLED) ends the wait; the loop then reads t->status to
+ * distinguish success from a real transport error. */
 static void LIBUSB_CALL ep2_done_cb(struct libusb_transfer *t)
 {
-    if (t->status == LIBUSB_TRANSFER_COMPLETED || t->status == LIBUSB_TRANSFER_CANCELLED) {
-        *(int *)t->user_data = 1;
-    }
+    /* Any status that reaches a completion callback is terminal. */
+    *(int *)t->user_data = 1;
 }
 
 /* Captured post-timed postamble (ai.pcapng frames after the EP2 burst,
@@ -449,7 +471,11 @@ static int ai_timed_config(nidaq_usb6009 *dev, unsigned rate_hz,
         (n_chan == 1 && chan_lo > 1)) {
         return -1;  /* only captured channel sets */
     }
-    if (rate_hz == 0 || rate_hz > 24000000u || n_samples == 0) {
+    /* P6 carries n_samples as a 16-bit wire word: larger requests would be
+     * silently truncated on the wire and program a different acquisition
+     * than requested. */
+    if (rate_hz == 0 || rate_hz > 24000000u ||
+        n_samples == 0 || n_samples > 0xFFFFu) {
         return -1;
     }
     uint32_t div24 = 24000000u / rate_hz;
@@ -527,7 +553,11 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     if (n_samples == 0 || (size_t)n_samples * n_chan > max_codes) {
         return -1;
     }
-    unsigned nbytes = n_samples * n_chan * 2;
+    /* Byte budget is a u32 wire field (P10): size it wide and reject wrap. */
+    size_t nbytes = (size_t)n_samples * n_chan * 2u;
+    if (nbytes > 0xFFFFFFFFu) {
+        return -1;
+    }
     int rc = ai_timed_config(dev, rate_hz, n_chan, chan_lo, n_samples);
     if (rc != 0) {
         return rc;
@@ -608,6 +638,14 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
         free(buf);
         return -7;  /* no EP2 stream: acquisition never completed */
     }
+    if (t->status != LIBUSB_TRANSFER_COMPLETED) {
+        /* Terminal transport failure (e.g. NO_DEVICE on unplug): report it
+         * instead of stalling out the budget and falling through to -7. */
+        int rc = ep2_status_error(t->status);
+        libusb_free_transfer(t);
+        free(buf);
+        return rc;
+    }
     int transferred = (int)t->actual_length;
     libusb_free_transfer(t);
 
@@ -649,7 +687,11 @@ int nidaq_usb6009_ai_timed_arm(nidaq_usb6009 *dev, unsigned rate_hz,
     static const uint8_t C118[] = { 0x01,0x18,0x02,0x00,0x00,0x00 };
     uint8_t ARM[] = { 0x01,0x14,0x02,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00 };
     ARM[8] = falling_edge ? 0x01 : 0x00;
-    unsigned nbytes = n_samples * n_chan * 2;
+    /* Byte budget is a u32 wire field (P10): size it wide and reject wrap. */
+    size_t nbytes = (size_t)n_samples * n_chan * 2u;
+    if (nbytes > 0xFFFFFFFFu) {
+        return -1;
+    }
     uint8_t P10[] = { 0x00,0x12,0x02,0x03, 0x00,0x00, 0x00,0x00,0x00,0x00 };
     P10[6] = (uint8_t)(nbytes >> 24); P10[7] = (uint8_t)(nbytes >> 16);
     P10[8] = (uint8_t)(nbytes >> 8);  P10[9] = (uint8_t)nbytes;
@@ -818,12 +860,13 @@ int nidaq_usb6009_ai_cont_start(nidaq_usb6009 *dev, unsigned rate_hz,
     return 0;
 }
 
+/* Continuous-stream EP2 completion callback: flags the poll loop that the
+ * chunk has landed. Every terminal status ends the wait; the loop then
+ * reads t->status to distinguish success from a real transport error. */
 static void LIBUSB_CALL cont_done_cb(struct libusb_transfer *t)
 {
-    if (t->status == LIBUSB_TRANSFER_COMPLETED ||
-        t->status == LIBUSB_TRANSFER_CANCELLED) {
-        *(int *)t->user_data = 1;
-    }
+    /* Any status that reaches a completion callback is terminal. */
+    *(int *)t->user_data = 1;
 }
 
 /* Read whole 800-byte chunks as they arrive, crediting each consumed chunk
@@ -888,6 +931,14 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
             libusb_free_transfer(t);
             free(chunk);
             return total > 0 ? 0 : -7;  /* stream stalled */
+        }
+        if (t->status != LIBUSB_TRANSFER_COMPLETED) {
+            /* Terminal transport failure (e.g. NO_DEVICE on unplug): report
+             * it instead of timing out the budget and falling through -7. */
+            int rc = ep2_status_error(t->status);
+            libusb_free_transfer(t);
+            free(chunk);
+            return rc;
         }
         int nbytes = (int)t->actual_length;
         libusb_free_transfer(t);
