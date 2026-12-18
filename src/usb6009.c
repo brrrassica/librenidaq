@@ -8,6 +8,11 @@
 #include <string.h>
 #include <unistd.h>
 
+/* One EP2 chunk: the device streams continuous AI in fixed 800-byte
+ * (400-code) units, so this sizes both transfer buffers and the
+ * host-side holding buffer. */
+#define CONT_CHUNK_BYTES 800u
+
 struct nidaq_usb6009 {
     libusb_context *ctx;
     libusb_device_handle *handle;
@@ -21,6 +26,13 @@ struct nidaq_usb6009 {
     unsigned cont_credit_k;     /* credit commands sent so far */
     int cont_done;              /* current chunk completed */
     struct libusb_transfer *cont_t;
+    /* Host-side holding buffer for codes received but not yet delivered
+     * (issue #27): the wire only moves whole 800-byte chunks, so a caller
+     * asking for fewer codes than one chunk would otherwise lose the
+     * remainder of the stream. Codes retained here are served by the next
+     * read before a new transfer is posted. */
+    uint16_t cont_hold[CONT_CHUNK_BYTES / 2u];
+    size_t cont_hold_len;
     /* Armed start-trigger session (digtrig2.pcapng): config chain sent,
      * device waiting for the PFI0 edge; no EP2 stream while armed. */
     int armed;
@@ -758,8 +770,6 @@ int nidaq_usb6009_ai_armed_active(nidaq_usb6009 *dev)
 
 /* ---- Continuous AI (aicont.pcapng) -------------------------------------- */
 
-#define CONT_CHUNK_BYTES 800u
-
 /* Captured continuous config: P4 byte 7 is 02 (finite: 01) and P6's sample
  * word is 0 (ai.pcapng finite: n_samples). Everything else matches the
  * finite chain; the arm carries the 0x7fffffff streaming budget. */
@@ -857,6 +867,7 @@ int nidaq_usb6009_ai_cont_start(nidaq_usb6009 *dev, unsigned rate_hz,
     dev->cont_credit_k = 1;
     dev->cont_done = 0;
     dev->cont_t = NULL;
+    dev->cont_hold_len = 0;  /* fresh session: no stale codes */
     return 0;
 }
 
@@ -869,9 +880,13 @@ static void LIBUSB_CALL cont_done_cb(struct libusb_transfer *t)
     *(int *)t->user_data = 1;
 }
 
-/* Read whole 800-byte chunks as they arrive, crediting each consumed chunk
+/* Consume whole 800-byte chunks as they arrive, crediting each consumed chunk
  * with the captured 00 11 02 03 command (aicont.pcapng: credit #1 right
- * after Q4, then one per full chunk; the final partial chunk gets none). */
+ * after Q4, then one per full chunk; the final partial chunk gets none).
+ * Deliver up to max_codes codes: codes retained from a previous call are
+ * served first, and the unconsumed tail of a chunk is held for the next
+ * call (issue #27) instead of being dropped, so a caller asking for fewer
+ * codes than one chunk does not silently skip stream data. */
 int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
                                size_t max_codes, size_t *got)
 {
@@ -880,6 +895,16 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
     }
     *got = 0;
     size_t total = 0;
+    /* Serve previously retained codes first, in stream order (issue #27:
+     * FIFO -- the oldest undelivered code is the oldest sample). */
+    while (total < max_codes && dev->cont_hold_len > 0) {
+        codes[total++] = dev->cont_hold[0];
+        dev->cont_hold_len--;
+        if (dev->cont_hold_len > 0) {
+            memmove(dev->cont_hold, dev->cont_hold + 1,
+                    dev->cont_hold_len * sizeof(dev->cont_hold[0]));
+        }
+    }
     /* Chunk cadence: 800 bytes = 400/n_chan samples. Budget ~3 chunks +
      * headroom, at least 2 s. */
     unsigned chunk_ms = CONT_CHUNK_BYTES * 1000u /
@@ -889,7 +914,7 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
         budget_ms = 2000u;
     }
 
-    while (max_codes - total >= CONT_CHUNK_BYTES / 2u) {
+    while (total < max_codes) {
         uint8_t *chunk = (uint8_t *)malloc(CONT_CHUNK_BYTES);
         if (chunk == NULL) {
             return -8;
@@ -944,8 +969,28 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
         libusb_free_transfer(t);
 
         size_t n_codes = (size_t)nbytes / 2u;
+        size_t copied = 0;
         for (size_t i = 0; i < n_codes && total < max_codes; i++) {
             codes[total++] = (uint16_t)((chunk[2 * i] << 8) | chunk[2 * i + 1]);
+            copied++;
+        }
+        /* Retain the codes this call did not ask for (issue #27): with the
+         * shim requesting exact counts, the tail of a chunk (up to 399
+         * codes) waits here for the next read instead of being dropped
+         * from the stream. The buffer cannot overflow: hold is always
+         * empty when a new chunk is consumed (the serve loop drains it
+         * and the caller-satisfied case exits before posting), so at most
+         * one chunk's tail is ever stored; the cap only guards memory. */
+        size_t rest = n_codes - copied;
+        size_t room = sizeof(dev->cont_hold) / sizeof(dev->cont_hold[0])
+                      - dev->cont_hold_len;
+        if (rest > room) {
+            rest = room;
+        }
+        for (size_t i = 0; i < rest; i++) {
+            dev->cont_hold[dev->cont_hold_len++] =
+                (uint16_t)((chunk[2 * (copied + i)] << 8)
+                           | chunk[2 * (copied + i) + 1]);
         }
         free(chunk);
 
@@ -1109,5 +1154,6 @@ int nidaq_usb6009_ai_cont_stop(nidaq_usb6009 *dev)
     (void)cmd_status_ack(dev, POST4, sizeof(POST4));
     dev->cont_active = 0;
     dev->cont_credit_k = 0;
+    dev->cont_hold_len = 0;  /* session over: no codes carry across */
     return 0;
 }

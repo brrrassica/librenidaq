@@ -131,8 +131,11 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
  * count word (P6: 0); the buffer arm carries the 0x7fffffff streaming
  * budget and each consumed 800-byte EP2 chunk is credited back with the
  * captured 00 11 02 03 command (no ACK) carrying
- * 0x7fffffff - (i+1)*800. reads deliver whole chunks as they arrive;
- * codes must accept at least 400 codes (800 bytes / 2) per call. */
+ * 0x7fffffff - (i+1)*800. Whole 800-byte chunks are what move on the
+ * wire, but reads deliver up to max_codes codes: codes held back from a
+ * previous read are served first and any unconsumed tail of a chunk is
+ * retained for the next call (issue #27), so a caller may ask for any
+ * nonzero count per call without losing stream data. */
 int nidaq_usb6009_ai_cont_start(nidaq_usb6009 *dev, unsigned rate_hz,
                                 unsigned n_chan, unsigned chan_lo);
 int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
