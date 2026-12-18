@@ -949,9 +949,12 @@ SPECIAL = {
                                          : (src == -2 ? -5005 : -5003);
                     }
                 }
-                /* Whole-chunk granularity: round the code budget up to
-                 * 400 codes (800 bytes / 2). */
-                size_t need = ((size_t)want * n_chan + 399u) / 400u * 400u;
+                /* Exact code budget: the transport retains the unasked-for
+                 * tail of each 800-byte EP2 chunk for the next read (issue
+                 * #27), so requesting exactly want*n_chan no longer
+                 * consumes-and-drops stream codes when the count is not a
+                 * multiple of the 400-code chunk size. */
+                size_t need = (size_t)want * n_chan;
                 uint16_t *codes = malloc(sizeof(uint16_t) * need);
                 if (codes == NULL) {
                     return -5001;
@@ -959,9 +962,6 @@ SPECIAL = {
                 size_t got = 0;
                 int rc = nidaq_usb6009_ai_cont_read(dev, codes, need, &got);
                 uint32_t samples = (uint32_t)(got / n_chan);
-                if (samples > want) {
-                    samples = want;  /* chunk rounding overshoot */
-                }
                 for (uint32_t i = 0; i < samples; i++) {
                     for (unsigned c = 0; c < n_chan; c++) {
                         double v = lr_ai_code_to_volts(

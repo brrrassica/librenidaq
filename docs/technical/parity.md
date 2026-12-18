@@ -257,6 +257,29 @@ wire facts).
   the backlog. Discovery/driver/scripting bindings remain for later
   rounds.
 
+## Issue-driven fixes (offline-verifiable)
+
+- **TaskControl mirrors Start/Stop (issue #29).** `DAQmxTaskControl`
+  delegates TASK_START / TASK_STOP / TASK_ABORT to the same shared
+  `task_start`/`task_stop` bodies as `DAQmxStartTask`/`DAQmxStopTask`:
+  trigger-source validation (-89120, zero traffic), armed-AI
+  configuration/arm, DO/DI preambles, CI start and stop (`ci_started`
+  reset included), armed teardown and continuous stop all apply
+  regardless of which entry point drove the transition. Offline the
+  shared validation surface is exercised by `harness/dump_abi.py`
+  (`TaskControl start/stop mirrors Start/Stop` probe, which fails
+  against the pre-fix shim); the wire parity of the arm/teardown frames
+  through `task.control()` is hardware-gated like rounds 7/8.
+- **Continuous reads keep chunk tails (issue #27).** `DAQmxReadAnalogF64`
+  continuous branch requests exactly `want*n_chan` codes, and
+  `nidaq_usb6009_ai_cont_read` serves retained codes first and keeps the
+  unasked-for tail of each 800-byte chunk in a per-device holding buffer
+  (cleared at session start/stop), so reads of counts that are not
+  multiples of the 400-code chunk size no longer consume-and-drop stream
+  data. The wire grammar is unchanged (whole-chunk consumption, one
+  credit per consumed chunk); the non-chunk-multiple read path is
+  hardware-gated for verification like round 5.
+
 ## Current live-verified status
 
 - AO on-demand: byte-identical DAC codes to NI's, both channels' fit within
