@@ -316,6 +316,122 @@ static int lr_dio_scalar_write(nidaq_usb6009 *dev, uint8_t mask,
     return 0;
 }
 
+/* Shared task lifecycle bodies (issue #29): every entry point that starts or
+ * stops a task must apply the same side effects -- DAQmxStartTask and
+ * DAQmxTaskControl(TASK_START) alike run the trigger-source validation, the
+ * armed-AI configuration/arm, the DO/DI start preambles, the CI start and
+ * the continuous-AI start; DAQmxStopTask and DAQmxTaskControl(TASK_STOP or
+ * TASK_ABORT) alike run the CI stop, the armed teardown, the continuous-AI
+ * stop and the matching host-state resets. Host and device state must stay
+ * in lockstep whichever API drives the transition. */
+static int32_t task_start(lr_task *ts)
+{
+    if (ts->trig_set && strcmp(ts->trig_src, "/Dev1/PFI0") != 0) {
+        /* digtrig2.pcapng: start-trigger routing is validated host-side;
+         * every terminal except /Dev1/PFI0 fails with -89120 ("source
+         * terminal to be routed could not be found") and the device sees
+         * no traffic at all. */
+        return -89120;
+    }
+    int started_before = ts->started;
+    ts->started = 1;
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev == NULL) {
+            return -5002;
+        }
+        if (!started_before && ts->trig_set) {
+            /* Round 7 (digtrig2.pcapng): an armed task starts by sending
+             * the whole timed config chain, then the 10-byte arm command
+             * (01 14 ... edge) instead of the 6-byte start (01 13), and
+             * WITHOUT the EP2 stream-prep command (01 0a) -- the device
+             * waits for the PFI0 edge. Only the finite timed-AI template
+             * is captured. */
+            if (ts->n_ai > 0 && ts->timing_set && ts->sample_mode == 10178
+                && lr_timed_template_ok(ts)) {
+                unsigned chan_lo = 0;
+                if (ts->n_ai == 1) {
+                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+                }
+                int src = nidaq_usb6009_ai_timed_arm(
+                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo,
+                    (unsigned)ts->samps_per_chan,
+                    ts->trig_edge == 10171 /* Edge.FALLING */);
+                if (src != 0) {
+                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+                }
+                ts->armed = 1;
+            } else {
+                return -5005;  /* trigger on an uncaptured task template */
+            }
+        }
+        if (!started_before && ts->n_do > 0) {
+            /* DO start preamble (dio.pcapng frames 1616-1626). */
+            uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
+            int rc = lr_dio_do_start(dev, mask);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+        if (!started_before && ts->n_di > 0) {
+            uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
+            int rc = lr_dio_di_start(dev, mask);
+            if (rc != 0) {
+                return rc;
+            }
+        }
+        if (ts->ci_set && !ts->ci_started) {
+            /* Round 8 (ci.pcapng): on-demand counter start = the 10-byte
+             * arm 01 0f 02 20 ... then the 6-byte go 01 09 02 20. */
+            if (nidaq_usb6009_ci_start(dev) != 0) {
+                return -5007;  /* librenidaq: CI transport error */
+            }
+            ts->ci_started = 1;
+        }
+        if (ts->timing_set && ts->sample_mode == 10123 &&
+            ts->n_ai > 0 && lr_timed_template_ok(ts)) {
+            /* Continuous AI: arming happens at start (aicont.pcapng grammar);
+             * ReadAnalogF64 lazily starts only if this didn't happen. */
+            if (!nidaq_usb6009_cont_active(dev)) {
+                unsigned chan_lo = 0;
+                if (ts->n_ai == 1) {
+                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
+                }
+                int src = nidaq_usb6009_ai_cont_start(
+                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo);
+                if (src != 0) {
+                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void task_stop(lr_task *ts)
+{
+    int ci_was = ts->ci_started;
+    ts->started = 0;
+    ts->armed = 0;
+    ts->ci_started = 0;
+    if (usb_mode()) {
+        nidaq_usb6009 *dev = usb_open();
+        if (dev != NULL) {
+            if (ci_was) {
+                /* Round 8 (ci.pcapng): counter stop is the single 6-byte
+                 * 01 0c 02 20 (no 01 0b, no delayed 01 0d). */
+                nidaq_usb6009_ci_stop(dev);
+            } else if (nidaq_usb6009_ai_armed_active(dev)) {
+                /* Round 7: armed teardown = captured postamble with the
+                 * 2.0 s gap before 01 0d (digtrig2.pcapng). */
+                nidaq_usb6009_ai_armed_teardown(dev);
+            } else if (nidaq_usb6009_cont_active(dev)) {
+                nidaq_usb6009_ai_cont_stop(dev);
+            }
+        }
+    }
+}
+
 static const char *log_path(void)
 {
     const char *p = getenv("LIBRENIDAQ_LOG");
@@ -2667,86 +2783,7 @@ EXPORT int32_t DAQmxStartTask(void *task)
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
-    if (ts->trig_set && strcmp(ts->trig_src, "/Dev1/PFI0") != 0) {
-        /* digtrig2.pcapng: start-trigger routing is validated host-side;
-         * every terminal except /Dev1/PFI0 fails with -89120 ("source
-         * terminal to be routed could not be found") and the device sees
-         * no traffic at all. */
-        return -89120;
-    }
-    int started_before = ts->started;
-    ts->started = 1;
-    if (usb_mode()) {
-        nidaq_usb6009 *dev = usb_open();
-        if (dev == NULL) {
-            return -5002;
-        }
-        if (!started_before && ts->trig_set) {
-            /* Round 7 (digtrig2.pcapng): an armed task starts by sending
-             * the whole timed config chain, then the 10-byte arm command
-             * (01 14 ... edge) instead of the 6-byte start (01 13), and
-             * WITHOUT the EP2 stream-prep command (01 0a) -- the device
-             * waits for the PFI0 edge. Only the finite timed-AI template
-             * is captured. */
-            if (ts->n_ai > 0 && ts->timing_set && ts->sample_mode == 10178
-                && lr_timed_template_ok(ts)) {
-                unsigned chan_lo = 0;
-                if (ts->n_ai == 1) {
-                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
-                }
-                int src = nidaq_usb6009_ai_timed_arm(
-                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo,
-                    (unsigned)ts->samps_per_chan,
-                    ts->trig_edge == 10171 /* Edge.FALLING */);
-                if (src != 0) {
-                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
-                }
-                ts->armed = 1;
-            } else {
-                return -5005;  /* trigger on an uncaptured task template */
-            }
-        }
-        if (!started_before && ts->n_do > 0) {
-            /* DO start preamble (dio.pcapng frames 1616-1626). */
-            uint8_t mask = lr_dio_lines_mask(ts->do_chans, ts->n_do);
-            int rc = lr_dio_do_start(dev, mask);
-            if (rc != 0) {
-                return rc;
-            }
-        }
-        if (!started_before && ts->n_di > 0) {
-            uint8_t mask = lr_dio_lines_mask(ts->di_chans, ts->n_di);
-            int rc = lr_dio_di_start(dev, mask);
-            if (rc != 0) {
-                return rc;
-            }
-        }
-        if (ts->ci_set && !ts->ci_started) {
-            /* Round 8 (ci.pcapng): on-demand counter start = the 10-byte
-             * arm 01 0f 02 20 ... then the 6-byte go 01 09 02 20. */
-            if (nidaq_usb6009_ci_start(dev) != 0) {
-                return -5007;  /* librenidaq: CI transport error */
-            }
-            ts->ci_started = 1;
-        }
-        if (ts->timing_set && ts->sample_mode == 10123 &&
-            ts->n_ai > 0 && lr_timed_template_ok(ts)) {
-            /* Continuous AI: arming happens at start (aicont.pcapng grammar);
-             * ReadAnalogF64 lazily starts only if this didn't happen. */
-            if (!nidaq_usb6009_cont_active(dev)) {
-                unsigned chan_lo = 0;
-                if (ts->n_ai == 1) {
-                    chan_lo = (unsigned)(ts->ai_chans[0][2] - '0');
-                }
-                int src = nidaq_usb6009_ai_cont_start(
-                    dev, (unsigned)ts->rate, (unsigned)ts->n_ai, chan_lo);
-                if (src != 0) {
-                    return src == -6 ? -5004 : (src == -2 ? -5005 : -5003);
-                }
-            }
-        }
-    }
-    return 0;
+    return task_start(ts);
 }
 EXPORT int32_t DAQmxStopTask(void *task)
 {
@@ -2755,26 +2792,7 @@ EXPORT int32_t DAQmxStopTask(void *task)
     if (ts == NULL) {
         return -5001;  /* librenidaq: bad arguments (invalid task) */
     }
-    int ci_was = ts->ci_started;
-    ts->started = 0;
-    ts->armed = 0;
-    ts->ci_started = 0;
-    if (usb_mode()) {
-        nidaq_usb6009 *dev = usb_open();
-        if (dev != NULL) {
-            if (ci_was) {
-                /* Round 8 (ci.pcapng): counter stop is the single 6-byte
-                 * 01 0c 02 20 (no 01 0b, no delayed 01 0d). */
-                nidaq_usb6009_ci_stop(dev);
-            } else if (nidaq_usb6009_ai_armed_active(dev)) {
-                /* Round 7: armed teardown = captured postamble with the
-                 * 2.0 s gap before 01 0d (digtrig2.pcapng). */
-                nidaq_usb6009_ai_armed_teardown(dev);
-            } else if (nidaq_usb6009_cont_active(dev)) {
-                nidaq_usb6009_ai_cont_stop(dev);
-            }
-        }
-    }
+    task_stop(ts);
     return 0;
 }
 EXPORT int32_t DAQmxTaskControl(void *task, int32_t action)
