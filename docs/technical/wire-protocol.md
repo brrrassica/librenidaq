@@ -36,7 +36,9 @@ Frame grammar on bulk EP1 OUT/IN, big-endian, verified on every frame of
   - `01 16 02 00 0000 <u32 BE>` = 24 000 000 / sample_rate
     (24 kS/s→1000, 1 kS/s→24000, 100 S/s→240000)
   - `01 0f 02 00 0000 <u16 BE>` = samples per channel
-  - `00 12 02 03 0000 <u16 BE>` = stream byte count (n×2 ch×2 B)
+  - `00 12 02 03 0000 <u32 BE>` = stream byte count (n×2 ch×2 B; 10-byte
+    payload, 32-bit BE word at payload offset 6 — the continuous arm sends
+    0x7fffffff)
   - no ACK on the byte-count frame; then readiness commands, start via the
     `0113 02 03` poll (`01 00 00 00 00 02 0000 0000` running →
     `... 0100 0000` done every 64 ms in NI's driver), samples stream as raw

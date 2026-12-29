@@ -644,8 +644,16 @@ int nidaq_usb6009_ai_timed_raw(nidaq_usb6009 *dev, unsigned rate_hz,
     }
     if (!done) {
         libusb_cancel_transfer(t);
-        struct timeval tv = { 1, 0 };
-        libusb_handle_events_timeout(dev->ctx, &tv);
+        /* libusb contract: the transfer may only be freed after its
+         * completion callback has run. Cancellation is asynchronous and one
+         * event-handling call does not guarantee the CANCELLED callback is
+         * processed (event backlog), so drain events until the callback
+         * fires (ep2_done_cb sets done), bounded so a wedged event loop
+         * still returns. */
+        for (int i = 0; !done && i < 10; i++) {
+            struct timeval tv = { 1, 0 };
+            libusb_handle_events_timeout(dev->ctx, &tv);
+        }
         libusb_free_transfer(t);
         free(buf);
         return -7;  /* no EP2 stream: acquisition never completed */
@@ -917,11 +925,13 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
     while (total < max_codes) {
         uint8_t *chunk = (uint8_t *)malloc(CONT_CHUNK_BYTES);
         if (chunk == NULL) {
+            *got = total;  /* hold-buffer codes already served above */
             return -8;
         }
         struct libusb_transfer *t = libusb_alloc_transfer(0);
         if (t == NULL) {
             free(chunk);
+            *got = total;  /* hold-buffer codes already served above */
             return -8;
         }
         int done = 0;
@@ -932,6 +942,7 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
         if (src != 0) {
             libusb_free_transfer(t);
             free(chunk);
+            *got = total;  /* hold-buffer codes already served above */
             return src;
         }
 
@@ -951,8 +962,17 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
         }
         if (!done) {
             libusb_cancel_transfer(t);
-            struct timeval tv = { 1, 0 };
-            libusb_handle_events_timeout(dev->ctx, &tv);
+            /* libusb contract: the transfer may only be freed after its
+             * completion callback has run. Cancellation is asynchronous and
+             * one event-handling call does not guarantee the CANCELLED
+             * callback is processed (event backlog), so drain events until
+             * the callback fires (cont_done_cb sets done), bounded so a
+             * wedged event loop still returns. */
+            for (int i = 0; !done && i < 10; i++) {
+                struct timeval tv = { 1, 0 };
+                libusb_handle_events_timeout(dev->ctx, &tv);
+            }
+            *got = total;  /* hold-buffer codes already served above */
             libusb_free_transfer(t);
             free(chunk);
             return total > 0 ? 0 : -7;  /* stream stalled */
@@ -961,6 +981,9 @@ int nidaq_usb6009_ai_cont_read(nidaq_usb6009 *dev, uint16_t *codes,
             /* Terminal transport failure (e.g. NO_DEVICE on unplug): report
              * it instead of timing out the budget and falling through -7. */
             int rc = ep2_status_error(t->status);
+            /* Codes served from the hold buffer above were already written
+             * to the caller's buffer; report them even on the failed read. */
+            *got = total;
             libusb_free_transfer(t);
             free(chunk);
             return rc;
