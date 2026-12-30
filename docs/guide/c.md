@@ -13,14 +13,14 @@ cc my-program.c -L/path/to/librenidaq/build -lnidaqmx \
 
 Use the public NI header (`nidaqmx.h`) you already have, or the declarations
 in `harness/usb6009_probe.c`, which exercises the full transport without any
-NI headers. Remember `LIBRENIDAQ_USB=1` at run time — see
-[Getting started](getting-started.md#first-program).
+NI headers. Remember `LIBRENIDAQ_USB=1` at run time (see
+[Getting started](getting-started.md#first-program)).
 
 ## SONAME note
 
 The library is intentionally built as `libnidaqmx.so` (no versioned SONAME
 impersonation). If you have genuine NI-DAQmx installed on the same machine,
-do not install librenidaq over it — point specific programs at it via
+do not install librenidaq over it: point specific programs at it via
 rpath/`LD_LIBRARY_PATH`, or use the separate name if you rebuild. The
 harness-side `ctypes.util.find_library` injection avoids the issue entirely
 for Python users ([Python guide](python.md)).

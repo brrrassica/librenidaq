@@ -25,14 +25,14 @@ The device can be claimed by only one process. Common causes:
 ## The program runs but nothing reaches the device
 
 You forgot `LIBRENIDAQ_USB=1`. Without it librenidaq runs in shim mode and
-never touches hardware — this is intentional, so tests stay hermetic. See
+never touches hardware; this is intentional, so tests stay hermetic. See
 [Environment variables](python.md#environment-variables).
 
 ## First AO write after open seems ignored
 
 Handled inside the library (a 300 ms settle at open), but if you drive the
 raw transport directly (`src/usb6009.c`) you must settle or write twice
-yourself — see the quirk notes in the
+yourself; see the quirk notes in the
 [wire protocol doc](../technical/wire-protocol.md#open-time-ao-quirk-empirical).
 
 ## Error codes
@@ -58,6 +58,6 @@ and retest before debugging the code.
 
 ## Still stuck
 
-Check the call trace (`LIBRENIDAQ_LOG`) — it records every DAQmx entry
+Check the call trace (`LIBRENIDAQ_LOG`): it records every DAQmx entry
 point with arguments, which usually shows exactly which call misbehaved.
 The [parity tracker](../technical/parity.md) documents known limitations.

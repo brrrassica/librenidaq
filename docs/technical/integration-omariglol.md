@@ -4,7 +4,7 @@
 SCPI/LXI instrument tool (CLI + GUI + Omarchy shell plugin over a
 `omariglol-core` protocol core, with a Python scripting frontend). The
 USB-6009 is *not* an SCPI instrument, so it does not fit omariglol's
-existing VXI-11 / raw-TCP / USBTMC transports — it needs a first-class
+existing VXI-11 / raw-TCP / USBTMC transports; it needs a first-class
 **DAQ backend** in the core, driven by librenidaq.
 
 Decision (2026-12): **Rust core backend first**, with the Python scripting
@@ -14,14 +14,14 @@ surface and GUI/plugin surfaces following on top of it.
 
 omariglol's core has two extension points that map cleanly:
 
-1. `Transport` enum + `Target` in `crates/omariglol-core/src/device.rs` —
+1. `Transport` enum + `Target` in `crates/omariglol-core/src/device.rs`,
    where a connection type is declared and dialed (`Vxi11`, `Raw`, `Usb`).
-2. `crates/omariglol-core/src/usb/` — already a feature-gated libusb layer
+2. `crates/omariglol-core/src/usb/`, already a feature-gated libusb layer
    (`rusb` backend behind `UsbHandle`), used by the USBTMC driver.
 
 librenidaq's raw transport (`src/usb6009.c`) is plain libusb-1.0, so the
 Rust side reuses the *same libusb context* instead of dlopening
-`libnidaqmx.so` — no C FFI, no SONAME conflicts, and omariglol's existing
+`libnidaqmx.so`: no C FFI, no SONAME conflicts, and omariglol's existing
 udev/permission plumbing works unchanged. The frame grammar
 (`[u16 flags][u16 total][u16 total-4][payload]`, big-endian) and the AO/AI
 command templates move to Rust; librenidaq remains the C/Python-facing
@@ -33,7 +33,7 @@ diffed against.
 1. **Extract a documented transport API** from `src/usb6009.c` into
    `src/usb6009.h` (it already holds most of it): open/claim, AO write,
    AI on-demand read, timed-arm/poll/fetch, digital port ops, counter
-   read — with the settle quirk and volts/code conversion constants
+   read, with the settle quirk and volts/code conversion constants
    exported or documented, so the Rust port has a single spec to follow
    ([wire protocol](wire-protocol.md) stays the narrative reference).
 2. **A conformance script** (`tools/conformance.py` or extend a round
@@ -51,15 +51,15 @@ diffed against.
 All in `~/projects/omariglol`, feature-gated like the existing `usb`
 feature:
 
-1. **Core — new module `crates/omariglol-core/src/daq/`** behind a `daq`
+1. **Core (new module `crates/omariglol-core/src/daq/`)** behind a `daq`
    cargo feature:
-   - `usb6009.rs` — the librenidaq frame grammar ported to Rust on top of
+   - `usb6009.rs`: the librenidaq frame grammar ported to Rust on top of
      the existing `rusb` `UsbHandle`: open + 300 ms settle, EEPROM/config
      read skip, AO on-demand write (codes = 813.25·V − 9.25 per-channel
      model), AI on-demand read + volts fit, finite timed acquisition
      (divisor 24 MHz/rate, 1–2 ch template), digital port read/write,
      counter read.
-   - `task.rs` — the small task/channel state machine (create/commit
+   - `task.rs`: the small task/channel state machine (create/commit
      rules, range envelopes, lazy AO range enforcement, refusals) matching
      [hardware guide](https://github.com/brrrassica/librenidaq/blob/master/docs/guide/hardware.md).
    - NI-compatible error codes surfaced through omariglol's `Error` type.
@@ -75,7 +75,7 @@ feature:
    cases.
 5. **Scripting**: `omariglol-script` gains `omariglol.connect_daq(serial)`
    returning a handle with `read_ai`, `write_ao`, `read_di`, `write_do`,
-   `count_edges`, `acquire` — matching the core driver above.
+   `count_edges`, `acquire`, matching the core driver above.
 6. **Packaging**: `scripts/99-omariglol-usb.rules` adds `3923:717b`; the
    doctor script learns the check.
 7. **GUI/plugin** (later): the Tauri app and the Omarchy bar widget treat
@@ -88,7 +88,7 @@ feature:
 | 1 | Core `daq` module + `Transport::Daq` + AO/AI on-demand behind the feature | Rust primitives byte-match librenidaq's frames on the same actions |
 | 2 | Timed acquisition + digital + counter in Rust | conformance script parity |
 | 3 | Discovery + driver + scripting bindings | device shows up in `omariglol discover` |
-| 4 | GUI/plugin surfaces, packaging/doctor | — |
+| 4 | GUI/plugin surfaces, packaging/doctor | none |
 
 **Status (2026-12-11): phase 1 shipped for AO, AI, DIO and counter on demand.**
 The AO port landed in round 10; round 11 added the AI on-demand port
@@ -96,7 +96,7 @@ The AO port landed in round 10; round 11 added the AI on-demand port
 `riglol daq read`), gated by `tools/conformance.py --ai N`: 95 EP1
 frames byte-identical across the two backends, EP2 ADC codes within
 loopback noise. The AI template's ARM frame (`00 14 02 03`) gets no
-EP1 ACK — its response is the 2-byte ADC result itself on EP2 IN,
+EP1 ACK; its response is the 2-byte ADC result itself on EP2 IN,
 exactly as captured. Round 12 added the digital port
 (`dio_read_port` / `dio_write_port` / `dio_set_dir`, CLI
 `riglol daq dio read|write|dir`), gated by `tools/conformance.py
@@ -109,7 +109,7 @@ counts are not gated). The shipped form still differs from the original
 plan in one respect: rather than adding a
 `Transport::Daq` variant to the SCPI `Target`/`Session` machinery, the DAQ
 backend stands beside it (`crates/omariglol-core/src/daq/` + `riglol daq`
-CLI commands) — the USB-6009 is not an SCPI instrument, and forcing it
+CLI commands). The USB-6009 is not an SCPI instrument, and forcing it
 through `Target { address: IpAddr }` would have been a lie. The
 discovery/driver/scripting layers are the remaining phase-1/2 work.
 

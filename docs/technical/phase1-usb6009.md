@@ -1,7 +1,7 @@
-# Phase 1: NI USB-6009 wire capture — evidence & status
+# Phase 1: NI USB-6009 wire capture (evidence and status)
 
 > **Phase 2 complete:** the protocol decoded from these captures now runs as a real
-> transport under `build/libnidaqmx.so` with zero NI code — see
+> transport under `build/libnidaqmx.so` with zero NI code; see
 > [wire-protocol.md](wire-protocol.md).
 
 Clean-room rules apply (see [approach.md](approach.md)): observed traffic only, **no
@@ -47,7 +47,7 @@ traffic on `usbmon1`** with tshark while the guest ran the phase driver
 `tools/win-guest/daqmx_driver.py` (markers `[HH:MM:SS.mmm]` correlate with the pcap).
 
 Evidence bundle: **`artifacts/usb6009-win-vm-daqmx/`** (README there details every
-observation + SHA256SUMS). Highlights — all directly observed, no disassembly:
+observation + SHA256SUMS). Highlights (all directly observed, no disassembly):
 
 - **AO bulk-OUT format**: 16-byte framed command on EP1 OUT
   (`00010010 000c 010e 0221 <u16 DAC code> 0000`), ACKed by a 12-byte EP1 IN
@@ -61,17 +61,17 @@ observation + SHA256SUMS). Highlights — all directly observed, no disassembly:
   (`0113 02` / `0115 02`), then sample streaming on EP2 IN. Verified at
   1 kS/s ±10 V, 1 kS/s ±1 V, 100 S/s, 24 kS/s (2 ch × 2400 samples).
 - **Firmware download: none observed.** Max bulk-OUT frame across all captures
-  is 28 bytes; the USB-6009 firmware is flash-resident — device open triggers
+  is 28 bytes; the USB-6009 firmware is flash-resident, so device open triggers
   no image upload. This closes the "firmware-download transfers" goal with an
   honest negative result.
 - **Calibration location/format**: at task open, DAQmx reads the factory-cal
-  table from device EEPROM over the bulk protocol — memory-read command
+  table from device EEPROM over the bulk protocol: a memory-read command
   (`0114 02 04` + address) sweeping 0x0000→0x10000+ in 0x2000 steps, 48-byte
   framed responses carrying 32-byte data blocks of float32-like cal values
   (see `reset.pcapng`). Host side stores nothing cal-related:
   `C:\ProgramData\National Instruments` holds only installer caches; device
   binding is registry-only (Enum key → service `niemrkw`). `self_cal` is
-  unsupported on this device (-200445) — evidence captured.
+  unsupported on this device (-200445); evidence captured.
 - **Capability facts proven via DAQmx errors on wire**: AO is OnDemand-only
   (SampClk → -200077 "Possible Values: DAQmx_Val_OnDemand"); AO default ±10 V
   rejected (range 0–5 V); AI max rate 48 kS/s (50 kHz rejected); AI ranges
@@ -80,7 +80,7 @@ observation + SHA256SUMS). Highlights — all directly observed, no disassembly:
   product/serial/ranges come from host caches; product_num 29051 (0x717B),
   serial 50511602 (0x0302BEF2).
 
-## Blocker — NI-DAQmx on Linux (historical; superseded by the Windows-VM captures above)
+## Blocker: NI-DAQmx on Linux (historical; superseded by the Windows-VM captures above)
 
 - `nidaqmx installdriver` supports only ubuntu/opensuse/rhel; **rejects Omarchy**.
 - NI-DAQmx Base 15.0.0 installed (AUR `ni-daqmx-base-bin`, inner RPMs extracted, `ldconfig`
@@ -108,7 +108,7 @@ healthy and the stack is fully loaded, but the device is never enumerated. Evide
 
 - `DAQmxGetSysDevNames` returns rc=0 with an **empty device list** (probe: `daqprobe.c`).
 - `DAQmxCreateTask`/error-string round-trip works (rc=-200604 "NULL pointer was passed for a
-  required parameter"), so the library itself is functioning — it just has no device.
+  required parameter"), so the library itself is functioning; it just has no device.
 - `lsni -e daqmx -v -u -a` → `No resources found`, as root too (not a permissions issue).
 - The device enumerated **before** the NI modules loaded (t=2.2s vs t=6.3s), so we re-plugged
   it after boot: a genuine hotplug event (dmesg t=738.5s, device number 5) **after** the full
@@ -128,7 +128,7 @@ healthy and the stack is fully loaded, but the device is never enumerated. Evide
     Linux device drivers since the release in 2018"*; a Feb 2025 report shows USB-6501 failing
     identically on 2025 Q1 drivers.
 - The 2026 Q4 driver zip (`NILinux2026Q4DeviceDrivers.zip`) contains only distro
-  metapackages — no per-device readme contradicting the above.
+  metapackages, with no per-device readme contradicting the above.
 
 **Consequence for Phase 1:** an NI-DAQmx-driven `usbmon` capture of the USB-6009 on Linux is
 impossible with any shipping NI-DAQmx Linux release. `nisyscfg` seeing the hardware earlier

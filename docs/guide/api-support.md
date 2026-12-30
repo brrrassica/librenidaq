@@ -6,7 +6,7 @@ can call). They fall into three tiers:
 | Tier | Meaning |
 |---|---|
 | **Real** | Drives the USB-6009 with grammar verified against captures of NI-DAQmx. |
-| **State** | Served entirely host-side (task registry, attributes, read/write bookkeeping) — correct API behavior, no device traffic, matching NI. |
+| **State** | Served entirely host-side (task registry, attributes, read/write bookkeeping): correct API behavior, no device traffic, matching NI. |
 | **Canned / refused** | Recorded success (log-only) or an honest error, matching NI where NI refuses. |
 
 ## Real, live-verified

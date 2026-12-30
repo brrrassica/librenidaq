@@ -1,7 +1,7 @@
 # Getting started
 
-librenidaq is a drop-in replacement for `libnidaqmx.so` — the NI-DAQmx C
-library — for one device: the **NI USB-6009** (USB ID `3923:717b`). You write
+librenidaq is a drop-in replacement for `libnidaqmx.so`, the NI-DAQmx C
+library, for one device: the **NI USB-6009** (USB ID `3923:717b`). You write
 (or run) ordinary DAQmx code; the calls are served by a clean-room,
 open-source stack with no NI software involved.
 
@@ -68,12 +68,12 @@ variables are listed in the [Python guide](python.md#environment-variables).
 ## From Python
 
 If you use Python, you get the full `nidaqmx-python` experience without
-writing C — see [Using with Python](python.md).
+writing C; see [Using with Python](python.md).
 
 ## Where to go next
 
-- [Device guide](hardware.md) — what the USB-6009 can and cannot do here,
+- [Device guide](hardware.md): what the USB-6009 can and cannot do here,
   wiring and quirks.
-- [Supported API surface](api-support.md) — which calls are real, which are
+- [Supported API surface](api-support.md): which calls are real, which are
   canned, which refuse.
-- [Troubleshooting](troubleshooting.md) — device busy, permissions, error codes.
+- [Troubleshooting](troubleshooting.md): device busy, permissions, error codes.

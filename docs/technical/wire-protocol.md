@@ -29,7 +29,7 @@ Frame grammar on bulk EP1 OUT/IN, big-endian, verified on every frame of
   Codes observed from NI-DAQmx and reproduced byte-exact by librenidaq:
   0 V→`fff7`, 1 V→`0324`, 2.5 V→`07e8`, 5 V→`0fd9`; ao1 4 V→`0c99`.
 - AI on-demand read: 16-command template (config, convert programming,
-  start/stop, arm `00 14 02 03`, fetch) — the arm command gets **no EP1
+  start/stop, arm `00 14 02 03`, fetch). The arm command gets **no EP1
   ACK**; the response is the 2-byte ADC code on EP2 IN directly.
 - AI timed (2-channel): config template with three parameter words decoded
   by differential comparison:
@@ -37,7 +37,7 @@ Frame grammar on bulk EP1 OUT/IN, big-endian, verified on every frame of
     (24 kS/s→1000, 1 kS/s→24000, 100 S/s→240000)
   - `01 0f 02 00 0000 <u16 BE>` = samples per channel
   - `00 12 02 03 0000 <u32 BE>` = stream byte count (n×2 ch×2 B; 10-byte
-    payload, 32-bit BE word at payload offset 6 — the continuous arm sends
+    payload, 32-bit BE word at payload offset 6; the continuous arm sends
     0x7fffffff)
   - no ACK on the byte-count frame; then readiness commands, start via the
     `0113 02 03` poll (`01 00 00 00 00 02 0000 0000` running →
@@ -66,7 +66,7 @@ sequence returns 8 raw codes
 ## AI volts conversion (empirical, loopback-verified)
 
 With `ao0` jumpered to `ai0`, ao0 was driven through this same transport and
-ai0 read back through the captured on-demand template — 11 points, 0–5 V
+ai0 read back through the captured on-demand template: 11 points, 0–5 V
 (`loopback-sweep.txt` in the artifacts directory). Least-squares fit of the
 signed raw code:
 
@@ -77,7 +77,7 @@ volts = (code - (-16677.86)) / 1571.227
 Max deviation from the line: 6.4 mV; the full-stack check
 (`nidaqmx-python` → shim → device, `loopback-abi.txt`) reads back commanded
 AO voltages within ~5 mV (1–5 V; ~17 mV at the 0 V point, dominated by the
-AO empirical fit). These are librenidaq's own measured constants — not NI's.
+AO empirical fit). These are librenidaq's own measured constants, not NI's.
 `DAQmxReadAnalogF64` in USB mode applies this fit by default;
 `LIBRENIDAQ_AI_RAW=1` returns raw codes instead, `LIBRENIDAQ_AI_SCALE`
 replaces the slope. The fit is valid for ai0 with the captured on-demand
@@ -102,7 +102,7 @@ the same quirk with its multi-second EEPROM calibration sweep at open.
 2. **AO volts→code model is an empirical fit** (slope 813.25, offset −9.25
    from the captured pairs; ao1 deviates ~20 codes at 4 V). Per-channel
    factory-cal coefficients are readable from the EEPROM sweep in
-   `reset.pcapng` — parsing them is future work.
+   `reset.pcapng`; parsing them is future work.
 3. **Timed template is 2-channel only** (that is what was captured);
    1-channel timed config words not yet captured (VM shut down; it can be
    re-created if ever needed).

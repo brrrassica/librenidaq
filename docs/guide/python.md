@@ -3,7 +3,7 @@
 NI's MIT-licensed [`nidaqmx-python`](https://github.com/ni/nidaqmx-python)
 package is the most convenient client: it loads the DAQmx C library with
 `ctypes` and presents a friendly object API. librenidaq exports the exact C
-symbols it looks for, so the wrapper runs unmodified — no NI install needed.
+symbols it looks for, so the wrapper runs unmodified and no NI install is needed.
 
 ## Setup
 

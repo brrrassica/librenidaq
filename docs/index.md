@@ -5,7 +5,7 @@ title: librenidaq
 # librenidaq
 
 **Clean-room, open-source reimplementation of the NI-DAQmx C API for the NI
-USB-6009.** No NI software required — no runtime, no drivers, no kernel
+USB-6009.** No NI software required: no runtime, no drivers, no kernel
 modules. Your DAQmx code runs through a libusb-based stack whose device
 grammar was reverse-engineered purely from observed USB traffic, and is
 byte-identical to NI's for everything implemented.
@@ -30,7 +30,7 @@ libnidaqmx.so ── libusb-1.0 ──► NI USB-6009
   switching, digital start trigger on PFI0.
 - **Counter** (`ctr0`): edge counting on PFI0.
 - **NI-compatible validation surfaces**: ranges, trigger sources, counter
-  refusals — same error codes, zero bus traffic.
+  refusals, with the same error codes and zero bus traffic.
 - The full 268-symbol ABI is exported; everything else is served canned
   or honestly refused.
 
@@ -46,7 +46,7 @@ LIBRENIDAQ_USB=1 LD_LIBRARY_PATH=build ./your-daqmx-program
 ```
 
 Python users get `nidaqmx-python` working with a two-line
-`find_library` override — [Getting started](guide/getting-started.md)
+`find_library` override; see [Getting started](guide/getting-started.md)
 and [Using with Python](guide/python.md).
 
 ## Documentation
@@ -73,14 +73,14 @@ and [Using with Python](guide/python.md).
 1. Target the **C ABI**, not any vendor Python layer. `nidaqmx-python` is
    only the oracle.
 2. Stay clean-room: public headers, public docs, and observed USB traffic
-   only — no disassembly of NI binaries.
+   only; no disassembly of NI binaries.
 3. Preserve NI flash contents before any firmware work. Dump first, erase
    last.
 4. Keep the main QAM HIL lab independent of this project.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/brrrassica/librenidaq/blob/master/LICENSE).
+MIT; see [LICENSE](https://github.com/brrrassica/librenidaq/blob/master/LICENSE).
 
 ## Status
 
